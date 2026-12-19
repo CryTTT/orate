@@ -1,0 +1,512 @@
+"""Main Orate coordinator wiring hotkeys, audio, local STT, pill UI, tray, history, and Dashboard."""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from typing import Optional
+
+import numpy as np
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtNetwork import QLocalServer
+from PySide6.QtWidgets import QApplication
+
+from .audio import AudioRecorder
+from .config import AppConfig
+from .dashboard import OrateDashboard
+from .history import HistoryStore
+from .hotkeys import GlobalHotkeyManager
+from .injector import get_foreground_hwnd, get_window_app_name, paste_text, set_clipboard_text
+from .pill import FlowPill
+from .sounds import SoundPlayer
+from .startup import set_startup_enabled
+from .stt_engine import LocalSTTEngine, stitch_transcript_parts
+from .tray import TrayController
+from .volume import SystemAudioMuter
+
+log = logging.getLogger("orate.app")
+IPC_SERVER_NAME = "Orate_IPC_v1"
+
+
+class OrateApp(QObject):
+    """Coordinates the pure local speech-to-text pipeline and Dashboard."""
+
+    _sig_hotkey = Signal(str, object)
+    _sig_levels = Signal(object)
+    _sig_model_status = Signal(str, bool)
+    _sig_transcription_done = Signal(str, float, float, str)  # text, wait_s, speech_dur_s, app_name
+    _sig_transcription_error = Signal(str)
+
+    def __init__(self, qt_app: QApplication, start_hidden: bool = False) -> None:
+        super().__init__()
+        self.qt_app = qt_app
+        self.config = AppConfig.load()
+        self.history = HistoryStore()
+
+        # Logical state: "idle" | "ptt" | "hands_free" | "transcribing"
+        self._state = "idle"
+        self._rec_started_at = 0.0
+        self._target_hwnd = 0
+        self._target_app_name = ""
+        self._active_model_load_id: Optional[str] = None
+
+        # Live background streaming chunk pipeline
+        self._session_id = 0
+        self._mute_gen = 0
+        self._session_parts: dict[int, list[str]] = {}
+        self._stt_queue: queue.Queue = queue.Queue()
+        self._stt_worker_running = True
+        self._stt_worker = threading.Thread(target=self._stt_worker_loop, daemon=True, name="LiveSTTWorker")
+        self._stt_worker.start()
+
+        # Subsystems
+        self.sounds = SoundPlayer()
+        self.muter = SystemAudioMuter()
+        self.recorder = AudioRecorder(
+            on_levels=self._on_audio_levels_bg,
+            on_chunk_ready=self._on_audio_chunk_bg,
+        )
+        self.stt = LocalSTTEngine(on_status=self._on_model_status_bg)
+
+        # UI
+        self.pill = FlowPill()
+        self.tray = TrayController(self.config)
+        self.dashboard = OrateDashboard(self.config, self.history)
+
+        # Global Win32 dual-engine hotkey manager
+        self.hotkeys = GlobalHotkeyManager(
+            ptt_vks=self.config.ptt_vks,
+            hands_free_lock_vks=self.config.hands_free_lock_vks,
+            paste_last_vks=self.config.paste_last_vks,
+            copy_last_vks=self.config.copy_last_vks,
+            on_event=self._on_hotkey_bg,
+        )
+
+        # Wire thread-safe bridges
+        self._sig_hotkey.connect(self._handle_hotkey)
+        self._sig_levels.connect(self.pill.update_levels)
+        self._sig_model_status.connect(self._handle_model_status)
+        self._sig_transcription_done.connect(self._handle_transcription_done)
+        self._sig_transcription_error.connect(self._handle_transcription_error)
+
+        # Wire pill interactions
+        self.pill.clicked_start.connect(self.start_hands_free)
+        self.pill.clicked_stop.connect(self.finish_recording)
+        self.pill.clicked_cancel.connect(self.cancel_recording)
+        self.pill.right_clicked.connect(self.tray.show_menu_at)
+
+        # Wire tray menu
+        self.tray.toggle_dictation.connect(self._toggle_hands_free)
+        self.tray.select_model.connect(self._select_model)
+        self.tray.select_mic.connect(self._select_mic)
+        self.tray.toggle_hide_idle.connect(self._set_hide_idle)
+        self.tray.toggle_mute_audio.connect(self._set_mute_audio)
+        self.tray.toggle_sounds.connect(self._set_sounds)
+        self.tray.paste_last.connect(self._paste_last)
+        self.tray.copy_last.connect(self._copy_last)
+        self.tray.open_dashboard.connect(lambda: self.dashboard.open_page(0))
+        self.tray.open_settings.connect(lambda: self.dashboard.open_page(2))
+        self.tray.quit_app.connect(self.shutdown)
+
+        # Wire dashboard
+        self.dashboard.config_changed.connect(self._apply_config)
+        self.dashboard.request_model_select.connect(self._select_model)
+        self.dashboard.request_start_dictation.connect(self.start_hands_free)
+        self.dashboard.request_capture_start.connect(self.hotkeys.start_capture)
+        self.dashboard.request_capture_stop.connect(self.hotkeys.stop_capture)
+
+        # Single-instance IPC server so clicking Desktop icon brings Dashboard to front
+        self._ipc = QLocalServer(self)
+        QLocalServer.removeServer(IPC_SERVER_NAME)
+        if self._ipc.listen(IPC_SERVER_NAME):
+            self._ipc.newConnection.connect(self._on_ipc_connection)
+
+        self._apply_pill_config()
+
+        if not start_hidden:
+            self.dashboard.open_page(0)
+
+        # Pre-load local speech model silently, then install keyboard hook once imports finish
+        self._load_model_async(self.config.model_id)
+
+    def _on_ipc_connection(self) -> None:
+        sock = self._ipc.nextPendingConnection()
+        if sock is not None:
+            sock.waitForReadyRead(200)
+            sock.close()
+            sock.deleteLater()
+        self.dashboard.open_page(0)
+
+    # --- Background Callback Bridges ---
+
+    def _on_hotkey_bg(self, name: str, payload: object) -> None:
+        self._sig_hotkey.emit(name, payload)
+
+    def _on_audio_levels_bg(self, bars: list[float], rms: float) -> None:
+        self._sig_levels.emit(bars)
+
+    def _on_audio_chunk_bg(self, chunk: np.ndarray) -> None:
+        sid = self._session_id
+        self._stt_queue.put(("chunk", sid, chunk, self.config.model_id, self.config.whisper_language, 0.0, 0.0, ""))
+
+    def _on_model_status_bg(self, message: str, busy: bool) -> None:
+        self._sig_model_status.emit(message, busy)
+
+    def _stt_worker_loop(self) -> None:
+        while self._stt_worker_running:
+            try:
+                item = self._stt_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+
+            kind, sid, audio, model_id, lang, finish_t0, total_dur_s, app_name = item
+            if sid != self._session_id:
+                self._session_parts.pop(sid, None)
+                continue
+
+            try:
+                if kind == "chunk":
+                    text, elapsed = self.stt.transcribe(audio, model_id=model_id, whisper_language=lang)
+                    if sid != self._session_id:
+                        self._session_parts.pop(sid, None)
+                        continue
+                    if text:
+                        self._session_parts.setdefault(sid, []).append(text)
+                        log.info(
+                            "Live chunk (%.1fs) -> %d chars in %.0fms",
+                            len(audio) / 16000.0,
+                            len(text),
+                            elapsed * 1000.0,
+                        )
+
+                elif kind == "final":
+                    parts = self._session_parts.pop(sid, [])
+                    if audio.size >= int(16000 * 0.12):
+                        tail_text, tail_elapsed = self.stt.transcribe(audio, model_id=model_id, whisper_language=lang)
+                        if tail_text:
+                            parts.append(tail_text)
+                        log.info(
+                            "Final tail (%.1fs) -> %d chars in %.0fms",
+                            len(audio) / 16000.0,
+                            len(tail_text),
+                            tail_elapsed * 1000.0,
+                        )
+                    if sid != self._session_id:
+                        continue
+                    full_text = stitch_transcript_parts(parts)
+                    total_wait = time.perf_counter() - finish_t0
+                    self._sig_transcription_done.emit(full_text, total_wait, total_dur_s, app_name)
+            except Exception as exc:
+                log.exception("STT worker error")
+                self._session_parts.pop(sid, None)
+                if kind == "final" and sid == self._session_id:
+                    self._sig_transcription_error.emit(str(exc))
+
+    # --- Model Management ---
+
+    def _load_model_async(self, model_id: str) -> None:
+        if self._active_model_load_id == model_id and self.stt.is_loading:
+            return
+        self._active_model_load_id = model_id
+
+        def _worker() -> None:
+            try:
+                self.stt.load_model(model_id)
+            except Exception as exc:
+                self._sig_model_status.emit(f"Load failed: {exc}", False)
+
+        threading.Thread(target=_worker, daemon=True, name="ModelLoader").start()
+
+    def _handle_model_status(self, message: str, busy: bool) -> None:
+        if busy:
+            self.dashboard.set_model_status("Loading…", True)
+            self.tray.update_state("status", model_ready=False)
+        else:
+            if message and message.lower().startswith(("model error", "load failed")):
+                self.hotkeys.start()
+                self.dashboard.set_model_status("Error", False)
+                self.tray.update_state("idle", model_ready=False)
+                self.pill.show_toast("Model failed to load — check Models", duration_s=3.0)
+            else:
+                self.dashboard.set_model_status("Ready", False)
+                self.tray.update_state(self._state, model_ready=True)
+                self.hotkeys.start()
+                if self._state == "idle":
+                    self.pill.set_state("idle")
+
+    # --- Hotkey Event Handling ---
+
+    def _handle_hotkey(self, name: str, payload: object) -> None:
+        log.info("Hotkey event: %s (state=%s)", name, self._state)
+        if name == "capture_preview":
+            self.dashboard.on_capture_preview(payload)  # type: ignore[arg-type]
+        elif name == "capture_done":
+            self.dashboard.on_capture_done(payload)  # type: ignore[arg-type]
+        elif name == "capture_cancelled":
+            self.dashboard.on_capture_cancelled()
+        elif name == "ptt_down":
+            self.start_ptt()
+        elif name == "ptt_up":
+            if self._state == "ptt":
+                self.finish_recording()
+        elif name == "lock_hands_free":
+            self.lock_hands_free()
+        elif name == "hands_free_stop":
+            if self._state == "hands_free":
+                self.finish_recording()
+        elif name == "cancel":
+            self.cancel_recording()
+        elif name == "paste_last":
+            self._paste_last()
+        elif name == "copy_last":
+            self._copy_last()
+
+    # --- Dictation State Machine ---
+
+    def _set_state(self, new_state: str) -> None:
+        self._state = new_state
+        self.hotkeys.set_recording_state(new_state)
+        self.tray.update_state(new_state, model_ready=self.stt.is_ready)
+
+    def _own_hwnds(self) -> tuple[int, ...]:
+        hwnds = []
+        for w in (self.pill, self.dashboard):
+            try:
+                hwnds.append(int(w.winId()))
+            except Exception:
+                pass
+        return tuple(hwnds)
+
+    def _start_recording(self, mode: str) -> None:
+        if self._state != "idle":
+            return
+        if self.stt.is_loading:
+            return
+
+        fg = get_foreground_hwnd()
+        if fg and fg not in self._own_hwnds():
+            self._target_hwnd = fg
+            self._target_app_name = get_window_app_name(fg)
+        else:
+            self._target_app_name = ""
+
+        self._session_id += 1
+        self._session_parts.clear()
+
+        try:
+            self.recorder.start(self.config.mic_device_name)
+        except Exception:
+            log.exception("Microphone start failed")
+            self.pill.show_toast("Microphone unavailable", duration_s=1.8)
+            return
+
+        self._rec_started_at = time.monotonic()
+        self._set_state(mode)
+        self.pill.set_state(mode)
+        self.sounds.play("start", self.config.enable_sounds)
+        log.info("Recording started (mode=%s, sid=%d, app=%r)", mode, self._session_id, self._target_app_name)
+
+        if self.config.mute_system_audio:
+            self._mute_gen += 1
+            gen = self._mute_gen
+            delay_ms = 85 if self.config.enable_sounds else 0
+            QTimer.singleShot(delay_ms, lambda _g=gen: self._mute_if_still_recording(_g))
+
+    def _mute_if_still_recording(self, gen: int) -> None:
+        if gen == self._mute_gen and self._state in ("ptt", "hands_free") and self.config.mute_system_audio:
+            threading.Thread(target=self.muter.mute, daemon=True).start()
+
+    def start_ptt(self) -> None:
+        self._start_recording("ptt")
+
+    def start_hands_free(self) -> None:
+        self._start_recording("hands_free")
+
+    def _toggle_hands_free(self) -> None:
+        if self._state in ("ptt", "hands_free"):
+            self.finish_recording()
+        elif self._state == "idle":
+            self.start_hands_free()
+
+    def lock_hands_free(self) -> None:
+        if self._state != "ptt":
+            return
+        self._set_state("hands_free")
+        self.pill.set_state("hands_free")
+        if not self.config.mute_system_audio:
+            self.sounds.play("lock", self.config.enable_sounds)
+
+    def cancel_recording(self) -> None:
+        if self._state not in ("ptt", "hands_free"):
+            return
+        self._session_id += 1
+        self._mute_gen += 1
+        self._session_parts.clear()
+        self.recorder.cancel()
+        self.muter.restore()
+        self.sounds.play("cancel", self.config.enable_sounds)
+        self._set_state("idle")
+        self.pill.set_state("idle")
+
+    def finish_recording(self) -> None:
+        if self._state not in ("ptt", "hands_free"):
+            return
+
+        finish_t0 = time.perf_counter()
+        sid = self._session_id
+        self._mute_gen += 1
+        audio, duration, peak_rms = self.recorder.stop()
+        self.muter.restore()
+        self.sounds.play("stop", self.config.enable_sounds)
+        log.info("Recording stopped (dur=%.2fs, tail=%.2fs, peak_rms=%.4f)", duration, len(audio) / 16000.0, peak_rms)
+
+        if duration < 0.18 or peak_rms < 0.002:
+            self._session_id += 1
+            self._session_parts.clear()
+            self._set_state("idle")
+            self.pill.set_state("idle")
+            return
+
+        self._set_state("transcribing")
+        self.pill.set_state("transcribing")
+
+        self._stt_queue.put(
+            (
+                "final",
+                sid,
+                audio,
+                self.config.model_id,
+                self.config.whisper_language,
+                finish_t0,
+                duration,
+                self._target_app_name,
+            )
+        )
+
+    def _handle_transcription_done(self, text: str, elapsed: float, speech_dur_s: float, app_name: str) -> None:
+        self._set_state("idle")
+        wait_ms = elapsed * 1000.0
+        log.info("Transcribed %d chars in %.0fms", len(text), wait_ms)
+
+        if not text:
+            self.pill.set_state("idle")
+            return
+
+        out_text = text + (" " if self.config.add_trailing_space else "")
+        self.config.last_transcript = text
+        self.config.save()
+
+        # Persist 100% locally in SQLite and refresh Dashboard live
+        try:
+            self.history.add(
+                text=text,
+                duration_s=speech_dur_s,
+                latency_ms=wait_ms,
+                model_id=self.config.model_id,
+                app_name=app_name,
+            )
+            self.dashboard.refresh_history()
+        except Exception:
+            log.exception("Failed saving transcript to local history")
+
+        self.pill.set_state("idle")
+
+        restore = self.config.restore_clipboard
+        target_hwnd = self._target_hwnd
+        own_hwnds = self._own_hwnds()
+        threading.Thread(
+            target=paste_text,
+            args=(out_text, restore, target_hwnd, own_hwnds),
+            daemon=True,
+            name="TextInjector",
+        ).start()
+
+    def _handle_transcription_error(self, error_msg: str) -> None:
+        self._set_state("idle")
+        self.pill.show_toast("Transcription error", duration_s=1.8)
+
+    # --- Quick Actions & Settings Sync ---
+
+    def _paste_last(self) -> None:
+        if not self.config.last_transcript:
+            self.pill.show_toast("No recent dictation", duration_s=1.2)
+            return
+        txt = self.config.last_transcript
+        restore = self.config.restore_clipboard
+        threading.Thread(target=paste_text, args=(txt, restore), daemon=True).start()
+
+    def _copy_last(self) -> None:
+        if not self.config.last_transcript:
+            self.pill.show_toast("No recent dictation", duration_s=1.2)
+            return
+        if set_clipboard_text(self.config.last_transcript):
+            self.pill.show_toast("Copied last dictation", duration_s=1.2)
+
+    def _select_model(self, model_id: str) -> None:
+        if model_id == self.config.model_id and self.stt.loaded_model_id == model_id:
+            return
+        self.config.model_id = model_id
+        self.config.save()
+        self.dashboard.sync_from_config()
+        self._load_model_async(model_id)
+
+    def _select_mic(self, mic_name: str) -> None:
+        self.config.mic_device_name = mic_name
+        self.config.save()
+        self.recorder.invalidate_device_cache()
+        self.dashboard.sync_from_config()
+
+    def _set_hide_idle(self, hide: bool) -> None:
+        self.config.hide_pill_when_idle = hide
+        self.config.save()
+        self._apply_pill_config()
+        self.dashboard.sync_from_config()
+
+    def _set_mute_audio(self, mute: bool) -> None:
+        self.config.mute_system_audio = mute
+        self.config.save()
+        self.dashboard.sync_from_config()
+
+    def _set_sounds(self, enabled: bool) -> None:
+        self.config.enable_sounds = enabled
+        self.config.save()
+        self.dashboard.sync_from_config()
+
+    def _apply_pill_config(self) -> None:
+        self.pill.configure(
+            hide_when_idle=self.config.hide_pill_when_idle,
+            dock_edge=self.config.dock_edge,
+            follow_active_monitor=self.config.follow_active_monitor,
+            hotkey_label=self.config.ptt_label,
+        )
+
+    def _apply_config(self) -> None:
+        self._apply_pill_config()
+        self.recorder.invalidate_device_cache()
+        self.hotkeys.update_hotkeys(
+            ptt_vks=self.config.ptt_vks,
+            hands_free_lock_vks=self.config.hands_free_lock_vks,
+            paste_last_vks=self.config.paste_last_vks,
+            copy_last_vks=self.config.copy_last_vks,
+        )
+        set_startup_enabled(self.config.launch_at_startup)
+        self.tray.update_state(self._state, model_ready=self.stt.is_ready)
+
+        if self.config.model_id != self.stt.loaded_model_id:
+            self._load_model_async(self.config.model_id)
+
+    def shutdown(self) -> None:
+        self._stt_worker_running = False
+        self._stt_queue.put(None)
+        self._ipc.close()
+        self.recorder.cancel()
+        self.muter.restore()
+        self.hotkeys.stop()
+        self.pill.hide()
+        self.dashboard.hide()
+        self.tray.tray.hide()
+        self.qt_app.quit()
