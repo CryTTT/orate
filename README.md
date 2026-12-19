@@ -13,7 +13,7 @@ Hold `Ctrl + Win` anywhere on Windows, speak naturally, and release to paste dir
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=flat-square)](LICENSE)
 [![100% Offline](https://img.shields.io/badge/Privacy-100%25%20Offline-10B981?style=flat-square)](#-built-for-privacy)
 
-[Download Latest Release (v1.0.0)](../../releases/latest) · [Features](#-features) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Build From Source](#-build-from-source)
+[Download Latest Release (v1.1.0)](../../releases/latest) · [Features](#-features) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Build From Source](#-build-from-source)
 
 </div>
 
@@ -82,8 +82,8 @@ Preset hotkeys (`Ctrl + Win`, `Right Alt`, `Caps Lock`, `Ctrl + Space`, `F9`) an
 
 1. Go to the **[Releases](../../releases/latest)** page.
 2. Download either:
-   - **`Orate-Setup-1.0.0.exe`** — Recommended per-user Windows installer (no Administrator/UAC prompt required; optional Desktop shortcut & Start with Windows).
-   - **`Orate-1.0.0-win64.zip`** — Portable build; extract and run `Orate.exe`.
+   - **`Orate-Setup-1.1.0.exe`** — Recommended per-user Windows installer (no Administrator/UAC prompt required; optional Desktop shortcut & Start with Windows).
+   - **`Orate-1.1.0-win64.zip`** — Portable build; extract and run `Orate.exe`.
 3. On first launch, Orate downloads the default **Parakeet TDT 0.6B v3 (INT8)** model (~650 MB) once from Hugging Face and runs 100% offline thereafter.
 
 > **Note on Windows SmartScreen**: Because Orate is a free, unsigned open-source build, Windows Defender SmartScreen may show *"Windows protected your PC"* on first run. Click **More info → Run anyway** (or verify against `SHA256SUMS.txt` / build from source below).
@@ -109,7 +109,7 @@ python main.py
 pip install pyinstaller
 pyinstaller --clean --noconfirm orate.spec
 # Optional: compile Inno Setup 6 installer
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.0 installer\orate.iss
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.1.0 installer\orate.iss
 ```
 
 ---

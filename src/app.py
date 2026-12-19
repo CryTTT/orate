@@ -125,6 +125,9 @@ class OrateApp(QObject):
 
         self._apply_pill_config()
 
+        # Hotkeys are live immediately; the dual-engine watchdog keeps them reliable during model load.
+        self.hotkeys.start()
+
         if not start_hidden:
             self.dashboard.open_page(0)
 
@@ -284,8 +287,8 @@ class OrateApp(QObject):
     def _start_recording(self, mode: str) -> None:
         if self._state != "idle":
             return
-        if self.stt.is_loading:
-            return
+        # Recording is allowed even while the model is still warming up — the STT worker
+        # simply waits for the load to finish before transcribing.
 
         fg = get_foreground_hwnd()
         if fg and fg not in self._own_hwnds():

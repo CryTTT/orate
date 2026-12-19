@@ -1,25 +1,27 @@
-"""Flagship Wispr-Flow-inspired dark obsidian Dashboard for Orate.
+"""Liquid Glass Dashboard for Orate — Built for Privacy, 100% Local Speech-to-Text.
 
-Built for Privacy — 100% local speech-to-text dashboard with:
-- Home: Wispr-style stat cards, Built-for-Privacy offline banner, searchable date-grouped transcript timeline
-- Models: Visual local STT engine switcher with cache status & Whisper language selector
-- Settings: Hotkey presets + custom recorder, live microphone level meter, pill/audio/startup & privacy controls
+Features:
+- Frameless rounded-20px Liquid Glass shell with frosted aurora refraction & top-lit specular rims
+- Custom draggable glass header bar with minimal circular window controls
+- Home: Built-for-Privacy hero card, 4 frosted metric tiles, searchable date-grouped glass transcript feed
+- Models: Luminous Liquid Glass local STT engine switcher with cache status & Whisper language picker
+- Settings: Animated GlassSwitch toggles, hotkey presets + custom recorder, 32-segment GlassMicMeter & data controls
 """
 
 from __future__ import annotations
 
-import ctypes
 import datetime as dt
+import math
 import os
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 import sounddevice as sd
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox,
+    QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -31,6 +33,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizeGrip,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -39,27 +42,27 @@ from PySide6.QtWidgets import (
 
 from .audio import SAMPLE_RATE, list_input_devices, resolve_device_index
 from .config import APPDATA_DIR, HOTKEY_PRESETS, MODEL_CATALOG, WHISPER_LANGUAGES, AppConfig
+from .glass import GlassCard, GlassMicMeter, GlassSettingRow, LiquidGlassShell, enable_win_acrylic
 from .history import HISTORY_DB_PATH, HistoryStore, TranscriptEntry
 from .hotkeys import format_vks
 from .injector import set_clipboard_text
-from .settings_dialog import MicLevelMeter
 from .startup import is_startup_enabled
 from .stt_engine import is_model_cached
 from .tray import make_tray_icon
 
 
 # ---------------------------------------------------------------------------
-# Crisp vector icon generator (high-DPI anti-aliased thin-stroke icons)
+# Crisp 2x supersampled vector icons
 # ---------------------------------------------------------------------------
 
-def _make_icon(kind: str, color: str = "#E4E4E7", size: int = 20) -> QIcon:
-    s = size * 2  # 2x supersampled
+def _make_icon(kind: str, color: str = "#E2E8F0", size: int = 20) -> QIcon:
+    s = size * 2
     pm = QPixmap(s, s)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     c = QColor(color)
-    pen = QPen(c, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    pen = QPen(c, 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     p.setBrush(Qt.BrushStyle.NoBrush)
 
@@ -72,7 +75,6 @@ def _make_icon(kind: str, color: str = "#E4E4E7", size: int = 20) -> QIcon:
         p.drawRoundedRect(QRectF(s * 0.25, s * 0.44, s * 0.50, s * 0.38), 3, 3)
 
     elif kind == "models":
-        # Clean CPU / chip icon
         p.drawRoundedRect(QRectF(s * 0.26, s * 0.26, s * 0.48, s * 0.48), 5, 5)
         p.drawRoundedRect(QRectF(s * 0.40, s * 0.40, s * 0.20, s * 0.20), 2, 2)
         for off in (0.38, 0.62):
@@ -82,10 +84,9 @@ def _make_icon(kind: str, color: str = "#E4E4E7", size: int = 20) -> QIcon:
             p.drawLine(QPointF(s * 0.76, s * off), QPointF(s * 0.86, s * off))
 
     elif kind == "settings":
-        # Sliders icon
         for y_f, cx_f in ((0.30, 0.36), (0.50, 0.66), (0.70, 0.44)):
             p.drawLine(QPointF(s * 0.16, s * y_f), QPointF(s * 0.84, s * y_f))
-            p.setBrush(QColor("#0F0F13"))
+            p.setBrush(QColor("#111520"))
             p.drawEllipse(QPointF(s * cx_f, s * y_f), s * 0.085, s * 0.085)
             p.setBrush(Qt.BrushStyle.NoBrush)
 
@@ -99,7 +100,6 @@ def _make_icon(kind: str, color: str = "#E4E4E7", size: int = 20) -> QIcon:
         path.lineTo(s * 0.18, s * 0.24)
         path.closeSubpath()
         p.drawPath(path)
-        # Checkmark inside shield
         chk = QPainterPath()
         chk.moveTo(s * 0.37, s * 0.50)
         chk.lineTo(s * 0.47, s * 0.60)
@@ -124,7 +124,6 @@ def _make_icon(kind: str, color: str = "#E4E4E7", size: int = 20) -> QIcon:
         p.drawPath(path)
 
     elif kind in ("star", "star_filled"):
-        import math
         pts = []
         cx, cy = s * 0.5, s * 0.52
         r_out, r_in = s * 0.34, s * 0.15
@@ -155,370 +154,320 @@ def _make_icon(kind: str, color: str = "#E4E4E7", size: int = 20) -> QIcon:
         p.drawLine(QPointF(s * 0.50, s * 0.70), QPointF(s * 0.50, s * 0.84))
         p.drawLine(QPointF(s * 0.36, s * 0.84), QPointF(s * 0.64, s * 0.84))
 
+    elif kind == "minimize":
+        p.drawLine(QPointF(s * 0.26, s * 0.54), QPointF(s * 0.74, s * 0.54))
+
+    elif kind == "close":
+        p.drawLine(QPointF(s * 0.28, s * 0.28), QPointF(s * 0.72, s * 0.72))
+        p.drawLine(QPointF(s * 0.72, s * 0.28), QPointF(s * 0.28, s * 0.72))
+
     p.end()
     return QIcon(pm)
 
 
-def _enable_win11_dark_titlebar(hwnd: int) -> None:
-    """Tell Windows DWM to draw a seamless dark obsidian title bar."""
-    try:
-        dwmapi = ctypes.windll.dwmapi
-        val = ctypes.c_int(1)
-        # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 & Win10 20H1+)
-        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(val), ctypes.sizeof(val))
-    except Exception:
-        pass
-
-
-DASHBOARD_QSS = """
-QMainWindow, QWidget#root {
-    background-color: #0F0F13;
-    color: #F4F4F6;
-    font-family: "Segoe UI";
-    font-size: 9.5pt;
+LIQUID_QSS = """
+QWidget {
+    font-family: "Segoe UI Variable Display", "Segoe UI";
+    color: #F1F5F9;
 }
 QWidget#scrollInner {
     background: transparent;
 }
-QFrame#sidebar {
-    background-color: #0B0B0E;
-    border-right: 1px solid #1C1C24;
-}
 QLabel {
-    color: #E4E4E8;
     background: transparent;
 }
+QFrame#sidebar {
+    background-color: rgba(255, 255, 255, 0.025);
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
 QLabel#brandTitle {
-    font-size: 14pt;
-    font-weight: 700;
-    color: #FFFFFF;
-    letter-spacing: -0.3px;
-}
-QLabel#localTag {
-    font-size: 7.5pt;
-    font-weight: 700;
-    color: #34D399;
-    background-color: rgba(52, 211, 153, 0.12);
-    border: 1px solid rgba(52, 211, 153, 0.28);
-    border-radius: 6px;
-    padding: 1px 6px;
-    letter-spacing: 0.6px;
-}
-QPushButton#navBtn {
-    text-align: left;
-    background-color: transparent;
-    color: #9A9AA8;
-    border: 1px solid transparent;
-    border-radius: 9px;
-    padding: 9px 12px;
-    font-size: 9.8pt;
-    font-weight: 500;
-}
-QPushButton#navBtn:hover {
-    background-color: #15151B;
-    color: #F4F4F6;
-}
-QPushButton#navBtnActive {
-    text-align: left;
-    background-color: #1A1A22;
-    color: #FFFFFF;
-    border: 1px solid #2A2A36;
-    border-radius: 9px;
-    padding: 9px 12px;
-    font-size: 9.8pt;
-    font-weight: 600;
-}
-QFrame#privacySideCard {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #101A16, stop:1 #121319);
-    border: 1px solid rgba(52, 211, 153, 0.24);
-    border-radius: 12px;
-}
-QLabel#privacySideTitle {
-    font-size: 9.5pt;
-    font-weight: 700;
-    color: #ECFDF5;
-}
-QLabel#privacySideBody {
-    font-size: 8.3pt;
-    color: #9CA3AF;
-    line-height: 1.35;
-}
-QFrame#hotkeyChip {
-    background-color: #15151C;
-    border: 1px solid #252530;
-    border-radius: 9px;
-}
-QLabel#pageTitle {
-    font-size: 17pt;
+    font-size: 14.5pt;
     font-weight: 700;
     color: #FFFFFF;
     letter-spacing: -0.4px;
 }
-QLabel#pageSubtitle {
-    font-size: 9.5pt;
-    color: #8E8EA0;
-}
-QFrame#statCard {
-    background-color: #15151B;
-    border: 1px solid #23232D;
-    border-radius: 13px;
-}
-QLabel#statValue {
-    font-size: 16pt;
+QLabel#localBadge {
+    font-size: 7.3pt;
     font-weight: 700;
-    color: #FFFFFF;
-}
-QLabel#statLabel {
-    font-size: 8.5pt;
-    font-weight: 600;
-    color: #8A8A9A;
-}
-QLabel#statSub {
-    font-size: 8pt;
-    color: #6B6B7B;
-}
-QFrame#privacyBanner {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0F1C17, stop:0.65 #12171D, stop:1 #15151C);
-    border: 1px solid rgba(52, 211, 153, 0.26);
-    border-radius: 13px;
-}
-QLabel#privacyBannerTitle {
-    font-size: 10pt;
-    font-weight: 700;
-    color: #ECFDF5;
-}
-QLabel#privacyBannerText {
-    font-size: 8.8pt;
-    color: #A7B4AE;
-}
-QLabel#offlinePill {
-    font-size: 8pt;
-    font-weight: 700;
-    color: #34D399;
-    background-color: rgba(52, 211, 153, 0.14);
-    border: 1px solid rgba(52, 211, 153, 0.32);
-    border-radius: 10px;
-    padding: 3px 10px;
-}
-QLineEdit#searchBox {
-    background-color: #15151C;
-    color: #F4F4F6;
-    border: 1px solid #262632;
-    border-radius: 10px;
-    padding: 8px 12px;
-    font-size: 9.5pt;
-}
-QLineEdit#searchBox:focus {
-    border-color: #4B4B62;
-    background-color: #181820;
-}
-QPushButton#primaryBtn {
-    background-color: #F4F4F6;
-    color: #0B0B0E;
-    border: none;
-    border-radius: 9px;
-    padding: 8px 16px;
-    font-weight: 600;
-}
-QPushButton#primaryBtn:hover {
-    background-color: #FFFFFF;
-}
-QPushButton#ghostBtn {
-    background-color: #16161D;
-    color: #D4D4DC;
-    border: 1px solid #282834;
-    border-radius: 9px;
-    padding: 7px 12px;
-    font-weight: 500;
-}
-QPushButton#ghostBtn:hover {
-    background-color: #20202A;
-    border-color: #3A3A4A;
-    color: #FFFFFF;
-}
-QPushButton#dangerBtn {
-    background-color: rgba(239, 68, 68, 0.10);
-    color: #FCA5A5;
-    border: 1px solid rgba(239, 68, 68, 0.28);
-    border-radius: 9px;
-    padding: 7px 12px;
-    font-weight: 500;
-}
-QPushButton#dangerBtn:hover {
-    background-color: rgba(239, 68, 68, 0.20);
-    border-color: rgba(239, 68, 68, 0.48);
-}
-QPushButton#filterBtn {
-    background-color: transparent;
-    color: #8E8EA0;
-    border: 1px solid #24242F;
-    border-radius: 8px;
-    padding: 6px 12px;
-    font-weight: 500;
-}
-QPushButton#filterBtn:hover {
-    color: #FFFFFF;
-    background-color: #181820;
-}
-QPushButton#filterBtnActive {
-    background-color: #242430;
-    color: #FFFFFF;
-    border: 1px solid #3C3C4E;
-    border-radius: 8px;
-    padding: 6px 12px;
-    font-weight: 600;
-}
-QLabel#dateHeader {
-    font-size: 8.5pt;
-    font-weight: 700;
-    color: #7A7A8C;
-    letter-spacing: 0.7px;
-    padding-top: 6px;
-    padding-bottom: 2px;
-}
-QFrame#entryCard {
-    background-color: #15151B;
-    border: 1px solid #23232D;
-    border-radius: 12px;
-}
-QFrame#entryCard:hover {
-    background-color: #191921;
-    border-color: #323242;
-}
-QLabel#entryTime {
-    font-size: 8.5pt;
-    font-weight: 600;
-    color: #7E7E90;
-}
-QLabel#entryMeta {
-    font-size: 8pt;
-    color: #6C6C7E;
-}
-QLabel#entryAppPill {
-    font-size: 7.8pt;
-    font-weight: 600;
-    color: #B4B4C6;
-    background-color: #20202A;
-    border: 1px solid #2E2E3C;
-    border-radius: 6px;
-    padding: 2px 8px;
-}
-QLabel#entryText {
-    font-size: 10pt;
-    color: #F4F4F6;
-    line-height: 1.45;
-}
-QPushButton#iconAction {
-    background-color: transparent;
-    border: 1px solid transparent;
+    color: #6EE7B7;
+    background-color: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(52, 211, 153, 0.35);
     border-radius: 7px;
-    padding: 4px;
+    padding: 1px 7px;
+    letter-spacing: 0.7px;
+}
+QPushButton#navBtn {
+    text-align: left;
+    background-color: transparent;
+    color: #94A3B8;
+    border: 1px solid transparent;
+    border-radius: 11px;
+    padding: 10px 13px;
+    font-size: 9.8pt;
+    font-weight: 500;
+}
+QPushButton#navBtn:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #F8FAFC;
+}
+QPushButton#navBtnActive {
+    text-align: left;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.14), stop:1 rgba(255, 255, 255, 0.06));
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 11px;
+    padding: 10px 13px;
+    font-size: 9.8pt;
+    font-weight: 600;
+}
+QPushButton#winCtrl {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 13px;
     min-width: 26px;
     max-width: 26px;
     min-height: 26px;
     max-height: 26px;
 }
-QPushButton#iconAction:hover {
-    background-color: #262632;
-    border-color: #363646;
+QPushButton#winCtrl:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.24);
 }
-QFrame#sectionCard {
-    background-color: #15151B;
-    border: 1px solid #23232D;
+QPushButton#winCtrlClose {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 13px;
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 26px;
+    max-height: 26px;
 }
-QFrame#modelCard {
-    background-color: #15151B;
-    border: 1px solid #23232D;
-    border-radius: 13px;
+QPushButton#winCtrlClose:hover {
+    background-color: rgba(239, 68, 68, 0.65);
+    border-color: rgba(248, 113, 113, 0.80);
 }
-QFrame#modelCardActive {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #141E1B, stop:1 #16161E);
-    border: 1px solid rgba(52, 211, 153, 0.45);
-    border-radius: 13px;
+QLabel#offlineTopPill {
+    font-size: 8.2pt;
+    font-weight: 600;
+    color: #A7F3D0;
+    background-color: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.30);
+    border-radius: 12px;
+    padding: 3px 12px;
 }
-QLabel#sectionTitle {
-    font-size: 8.5pt;
+QLabel#pageTitle {
+    font-size: 18pt;
     font-weight: 700;
-    color: #8A8A9C;
+    color: #FFFFFF;
+    letter-spacing: -0.5px;
+}
+QLabel#pageSubtitle {
+    font-size: 9.5pt;
+    color: #94A3B8;
+}
+QLabel#heroTitle {
+    font-size: 13pt;
+    font-weight: 700;
+    color: #FFFFFF;
+    letter-spacing: -0.2px;
+}
+QLabel#heroBody {
+    font-size: 9pt;
+    color: #CBD5E1;
+}
+QLabel#statLabel {
+    font-size: 8pt;
+    font-weight: 700;
+    color: #94A3B8;
     letter-spacing: 0.7px;
 }
-QComboBox {
-    background-color: #1C1C24;
-    color: #F4F4F6;
-    border: 1px solid #2E2E3A;
-    border-radius: 9px;
-    padding: 7px 10px;
-    min-height: 20px;
+QLabel#statValue {
+    font-size: 17pt;
+    font-weight: 700;
+    color: #FFFFFF;
 }
-QComboBox:hover {
-    border-color: #444456;
+QLabel#statSub {
+    font-size: 8.2pt;
+    color: #64748B;
 }
-QComboBox::drop-down {
-    border: none;
-    width: 24px;
+QLabel#sectionTitle {
+    font-size: 8.2pt;
+    font-weight: 700;
+    color: #94A3B8;
+    letter-spacing: 0.8px;
 }
-QComboBox QAbstractItemView {
-    background-color: #191921;
-    color: #F4F4F6;
-    border: 1px solid #2E2E3A;
-    selection-background-color: #2B2B38;
-    outline: 0;
+QLabel#dateHeader {
+    font-size: 8.2pt;
+    font-weight: 700;
+    color: #64748B;
+    letter-spacing: 0.8px;
+    padding-top: 6px;
+    padding-bottom: 2px;
+}
+QLineEdit#glassSearch {
+    background-color: rgba(255, 255, 255, 0.055);
+    color: #F8FAFC;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 12px;
+    padding: 9px 14px;
+    font-size: 9.5pt;
+}
+QLineEdit#glassSearch:focus {
+    background-color: rgba(255, 255, 255, 0.085);
+    border-color: rgba(148, 163, 184, 0.45);
+}
+QPushButton#luminousBtn {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:1 #E2E8F0);
+    color: #0B0F19;
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    border-radius: 11px;
+    padding: 9px 18px;
+    font-size: 9.5pt;
+    font-weight: 700;
+}
+QPushButton#luminousBtn:hover {
+    background: #FFFFFF;
+}
+QPushButton#luminousBtn:disabled {
+    background: rgba(255, 255, 255, 0.14);
+    color: #94A3B8;
+    border-color: rgba(255, 255, 255, 0.10);
+}
+QPushButton#glassBtn {
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #E2E8F0;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    padding: 7px 14px;
+    font-size: 9pt;
+    font-weight: 500;
+}
+QPushButton#glassBtn:hover {
+    background-color: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.24);
+    color: #FFFFFF;
+}
+QPushButton#glassBtnActive {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(255, 255, 255, 0.18), stop:1 rgba(255, 255, 255, 0.09));
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 10px;
+    padding: 7px 14px;
+    font-size: 9pt;
+    font-weight: 600;
+}
+QPushButton#dangerGlassBtn {
+    background-color: rgba(239, 68, 68, 0.14);
+    color: #FCA5A5;
+    border: 1px solid rgba(248, 113, 113, 0.30);
+    border-radius: 10px;
+    padding: 7px 14px;
+    font-size: 9pt;
+    font-weight: 600;
+}
+QPushButton#dangerGlassBtn:hover {
+    background-color: rgba(239, 68, 68, 0.26);
+    border-color: rgba(248, 113, 113, 0.55);
 }
 QPushButton#presetBtn {
-    background-color: #1C1C24;
-    color: #D4D4DC;
-    border: 1px solid #2D2D3A;
-    border-radius: 8px;
-    padding: 7px 12px;
+    background-color: rgba(255, 255, 255, 0.055);
+    color: #CBD5E1;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 10px;
+    padding: 8px 13px;
     font-weight: 500;
 }
 QPushButton#presetBtn:hover {
-    background-color: #262632;
+    background-color: rgba(255, 255, 255, 0.12);
     color: #FFFFFF;
 }
 QPushButton#presetActive {
-    background-color: #F4F4F6;
-    color: #0B0B0E;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:1 #E2E8F0);
+    color: #0B0F19;
     border: 1px solid #FFFFFF;
-    border-radius: 8px;
-    padding: 7px 12px;
+    border-radius: 10px;
+    padding: 8px 13px;
     font-weight: 700;
 }
 QPushButton#captureBtn {
-    background-color: #1C1C28;
+    background-color: rgba(99, 102, 241, 0.18);
     color: #C7D2FE;
-    border: 1px solid #3730A3;
-    border-radius: 8px;
-    padding: 7px 14px;
+    border: 1px solid rgba(129, 140, 248, 0.40);
+    border-radius: 10px;
+    padding: 8px 14px;
     font-weight: 600;
 }
 QPushButton#captureBtn:hover {
-    background-color: #252538;
+    background-color: rgba(99, 102, 241, 0.30);
 }
 QPushButton#captureRecording {
-    background-color: #3B1D24;
-    color: #FCA5A5;
-    border: 1px solid #EF4444;
-    border-radius: 8px;
-    padding: 7px 14px;
+    background-color: rgba(239, 68, 68, 0.25);
+    color: #FECACA;
+    border: 1px solid rgba(248, 113, 113, 0.70);
+    border-radius: 10px;
+    padding: 8px 14px;
     font-weight: 600;
 }
-QCheckBox {
-    spacing: 9px;
-    color: #E4E4E8;
-    background: transparent;
+QLabel#appChip {
+    font-size: 7.8pt;
+    font-weight: 600;
+    color: #CBD5E1;
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 7px;
+    padding: 2px 8px;
 }
-QCheckBox::indicator {
-    width: 17px;
-    height: 17px;
-    border-radius: 5px;
-    border: 1px solid #3A3A48;
-    background-color: #1C1C24;
+QLabel#entryTime {
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #94A3B8;
 }
-QCheckBox::indicator:checked {
-    background-color: #34D399;
-    border-color: #34D399;
+QLabel#entryMeta {
+    font-size: 8pt;
+    color: #64748B;
+}
+QLabel#entryText {
+    font-size: 10.2pt;
+    color: #F8FAFC;
+    line-height: 1.5;
+}
+QPushButton#iconAction {
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+}
+QPushButton#iconAction:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.20);
+}
+QComboBox {
+    background-color: rgba(255, 255, 255, 0.065);
+    color: #F8FAFC;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 10px;
+    padding: 8px 12px;
+    min-height: 20px;
+}
+QComboBox:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+QComboBox::drop-down {
+    border: none;
+    width: 26px;
+}
+QComboBox QAbstractItemView {
+    background-color: #131722;
+    color: #F8FAFC;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    selection-background-color: rgba(255, 255, 255, 0.14);
+    outline: 0;
 }
 QScrollArea {
     background: transparent;
@@ -526,16 +475,16 @@ QScrollArea {
 }
 QScrollBar:vertical {
     background: transparent;
-    width: 7px;
+    width: 6px;
     margin: 2px;
 }
 QScrollBar::handle:vertical {
-    background: #2C2C38;
+    background: rgba(255, 255, 255, 0.16);
     border-radius: 3px;
-    min-height: 28px;
+    min-height: 30px;
 }
 QScrollBar::handle:vertical:hover {
-    background: #404052;
+    background: rgba(255, 255, 255, 0.28);
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
@@ -543,23 +492,21 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 """
 
 
-class TranscriptCard(QFrame):
-    """Single Wispr-Flow-style dictation history row."""
+class GlassTranscriptCard(GlassCard):
+    """Frosted Liquid Glass transcript history entry."""
 
     copied = Signal(str)
     starred_toggled = Signal(int)
     deleted = Signal(int)
 
     def __init__(self, entry: TranscriptEntry) -> None:
-        super().__init__()
+        super().__init__(radius=14.0, accent="none", hoverable=True)
         self.entry = entry
-        self.setObjectName("entryCard")
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 13, 14, 13)
+        lay.setContentsMargins(18, 14, 15, 14)
         lay.setSpacing(8)
 
-        # Top metadata + action row
         top = QHBoxLayout()
         top.setSpacing(8)
 
@@ -570,7 +517,7 @@ class TranscriptCard(QFrame):
 
         if entry.app_name:
             lbl_app = QLabel(entry.app_name)
-            lbl_app.setObjectName("entryAppPill")
+            lbl_app.setObjectName("appChip")
             lbl_app.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             top.addWidget(lbl_app)
 
@@ -585,7 +532,7 @@ class TranscriptCard(QFrame):
 
         self.btn_copy = QPushButton()
         self.btn_copy.setObjectName("iconAction")
-        self.btn_copy.setIcon(_make_icon("copy", "#A1A1B2", 16))
+        self.btn_copy.setIcon(_make_icon("copy", "#CBD5E1", 16))
         self.btn_copy.setIconSize(QSize(15, 15))
         self.btn_copy.setToolTip("Copy transcript")
         self.btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -594,7 +541,9 @@ class TranscriptCard(QFrame):
 
         self.btn_star = QPushButton()
         self.btn_star.setObjectName("iconAction")
-        self._refresh_star_icon(entry.starred)
+        self.btn_star.setIcon(
+            _make_icon("star_filled", "#FBBF24", 16) if entry.starred else _make_icon("star", "#94A3B8", 16)
+        )
         self.btn_star.setIconSize(QSize(15, 15))
         self.btn_star.setToolTip("Star transcript")
         self.btn_star.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -603,7 +552,7 @@ class TranscriptCard(QFrame):
 
         self.btn_del = QPushButton()
         self.btn_del.setObjectName("iconAction")
-        self.btn_del.setIcon(_make_icon("trash", "#8A8A9C", 16))
+        self.btn_del.setIcon(_make_icon("trash", "#94A3B8", 16))
         self.btn_del.setIconSize(QSize(14, 14))
         self.btn_del.setToolTip("Delete transcript")
         self.btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -612,28 +561,21 @@ class TranscriptCard(QFrame):
 
         lay.addLayout(top)
 
-        # Transcript body (selectable with mouse!)
         lbl_txt = QLabel(entry.text)
         lbl_txt.setObjectName("entryText")
         lbl_txt.setWordWrap(True)
         lbl_txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(lbl_txt)
 
-    def _refresh_star_icon(self, starred: bool) -> None:
-        if starred:
-            self.btn_star.setIcon(_make_icon("star_filled", "#FBBF24", 16))
-        else:
-            self.btn_star.setIcon(_make_icon("star", "#8A8A9C", 16))
-
     def _on_copy(self) -> None:
         set_clipboard_text(self.entry.text)
         self.btn_copy.setIcon(_make_icon("check", "#34D399", 16))
         self.copied.emit(self.entry.text)
-        QTimer.singleShot(1100, lambda: self.btn_copy.setIcon(_make_icon("copy", "#A1A1B2", 16)))
+        QTimer.singleShot(1100, lambda: self.btn_copy.setIcon(_make_icon("copy", "#CBD5E1", 16)))
 
 
 class OrateDashboard(QMainWindow):
-    """Flagship dark obsidian Orate Dashboard (Home, Models, Settings)."""
+    """Frameless Liquid Glass Dashboard for Orate."""
 
     config_changed = Signal()
     request_model_select = Signal(str)
@@ -648,28 +590,39 @@ class OrateDashboard(QMainWindow):
         self._starred_only = False
         self._capturing = False
         self._model_busy = False
+        self._drag_offset: Optional[QPoint] = None
         self._meter_stream: Optional[sd.InputStream] = None
         self._latest_rms = 0.0
 
-        self.setWindowTitle("Orate — Local Speech-to-Text")
-        self.setWindowIcon(make_tray_icon())
-        self.resize(980, 680)
-        self.setMinimumSize(820, 560)
-        self.setStyleSheet(DASHBOARD_QSS)
+        self.setWindowTitle("Orate")
+        app_icon = QApplication.windowIcon()
+        self.setWindowIcon(app_icon if not app_icon.isNull() else make_tray_icon())
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.resize(1040, 710)
+        self.setMinimumSize(860, 580)
+        self.setStyleSheet(LIQUID_QSS)
 
-        central = QWidget()
-        central.setObjectName("root")
-        self.setCentralWidget(central)
+        # Rounded Liquid Glass outer shell
+        self._shell = LiquidGlassShell()
+        self.setCentralWidget(self._shell)
 
-        root_lay = QHBoxLayout(central)
-        root_lay.setContentsMargins(0, 0, 0, 0)
-        root_lay.setSpacing(0)
+        shell_lay = QHBoxLayout(self._shell)
+        shell_lay.setContentsMargins(1, 1, 1, 1)
+        shell_lay.setSpacing(0)
 
-        # --- Left Navigation Sidebar ---
+        # Left frosted glass rail
         self._sidebar = self._build_sidebar()
-        root_lay.addWidget(self._sidebar)
+        shell_lay.addWidget(self._sidebar)
 
-        # --- Right Stacked Pages ---
+        # Right column: frameless glass titlebar + stacked views
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
+
+        self._topbar = self._build_topbar()
+        right_col.addWidget(self._topbar)
+
         self._stack = QStackedWidget()
         self._page_home = self._build_home_page()
         self._page_models = self._build_models_page()
@@ -677,11 +630,23 @@ class OrateDashboard(QMainWindow):
         self._stack.addWidget(self._page_home)
         self._stack.addWidget(self._page_models)
         self._stack.addWidget(self._page_settings)
-        root_lay.addWidget(self._stack, 1)
+        right_col.addWidget(self._stack, 1)
 
-        # Live mic level timer (active only when Settings tab is visible)
+        # Subtle bottom-right resize handle
+        grip_row = QHBoxLayout()
+        grip_row.setContentsMargins(0, 0, 6, 4)
+        grip_row.addStretch(1)
+        grip = QSizeGrip(self)
+        grip.setFixedSize(14, 14)
+        grip.setStyleSheet("background: transparent;")
+        grip_row.addWidget(grip)
+        right_col.addLayout(grip_row)
+
+        shell_lay.addLayout(right_col, 1)
+
+        # Live mic level timer (Settings tab only)
         self._meter_timer = QTimer(self)
-        self._meter_timer.setInterval(40)
+        self._meter_timer.setInterval(38)
         self._meter_timer.timeout.connect(self._tick_meter)
 
         self._switch_tab(0)
@@ -689,44 +654,94 @@ class OrateDashboard(QMainWindow):
         self.refresh_history()
 
     # ------------------------------------------------------------------
-    # Sidebar
+    # Frameless Drag Support
     # ------------------------------------------------------------------
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 54:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    # ------------------------------------------------------------------
+    # Top Glass Titlebar & Left Frosted Rail
+    # ------------------------------------------------------------------
+
+    def _build_topbar(self) -> QWidget:
+        bar = QWidget()
+        bar.setFixedHeight(50)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(28, 12, 18, 4)
+        lay.setSpacing(10)
+
+        self.lbl_top_pill = QLabel("● 100% Offline  •  Built for Privacy")
+        self.lbl_top_pill.setObjectName("offlineTopPill")
+        lay.addWidget(self.lbl_top_pill)
+
+        lay.addStretch(1)
+
+        btn_min = QPushButton()
+        btn_min.setObjectName("winCtrl")
+        btn_min.setIcon(_make_icon("minimize", "#CBD5E1", 14))
+        btn_min.setIconSize(QSize(13, 13))
+        btn_min.setToolTip("Minimize")
+        btn_min.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_min.clicked.connect(self.showMinimized)
+        lay.addWidget(btn_min)
+
+        btn_close = QPushButton()
+        btn_close.setObjectName("winCtrlClose")
+        btn_close.setIcon(_make_icon("close", "#E2E8F0", 14))
+        btn_close.setIconSize(QSize(12, 12))
+        btn_close.setToolTip("Close to system tray")
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.clicked.connect(self.close)
+        lay.addWidget(btn_close)
+
+        return bar
 
     def _build_sidebar(self) -> QFrame:
         sb = QFrame()
         sb.setObjectName("sidebar")
-        sb.setFixedWidth(226)
+        sb.setFixedWidth(232)
         lay = QVBoxLayout(sb)
-        lay.setContentsMargins(14, 18, 14, 16)
+        lay.setContentsMargins(16, 20, 16, 18)
         lay.setSpacing(6)
 
-        # Brand header
+        # Brand mark
         brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(6, 0, 4, 10)
+        brand_row.setContentsMargins(6, 0, 4, 14)
         brand_row.setSpacing(9)
         icon_lbl = QLabel()
-        icon_lbl.setPixmap(make_tray_icon().pixmap(26, 26))
+        icon_lbl.setPixmap(make_tray_icon().pixmap(28, 28))
         title_lbl = QLabel("Orate")
         title_lbl.setObjectName("brandTitle")
         tag_lbl = QLabel("LOCAL")
-        tag_lbl.setObjectName("localTag")
+        tag_lbl.setObjectName("localBadge")
         brand_row.addWidget(icon_lbl)
         brand_row.addWidget(title_lbl)
         brand_row.addWidget(tag_lbl)
         brand_row.addStretch(1)
         lay.addLayout(brand_row)
 
-        # Navigation buttons
+        # Nav pills
         self._nav_btns: list[QPushButton] = []
-        nav_defs = [
-            ("Home", "home", 0),
-            ("Models", "models", 1),
-            ("Settings", "settings", 2),
-        ]
-        for label, icon_kind, idx in nav_defs:
+        for label, icon_kind, idx in (("Home", "home", 0), ("Models", "models", 1), ("Settings", "settings", 2)):
             btn = QPushButton(f"  {label}")
             btn.setObjectName("navBtn")
-            btn.setIcon(_make_icon(icon_kind, "#9A9AA8", 18))
+            btn.setIcon(_make_icon(icon_kind, "#94A3B8", 18))
             btn.setIconSize(QSize(17, 17))
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda checked=False, _i=idx: self._switch_tab(_i))
@@ -735,38 +750,36 @@ class OrateDashboard(QMainWindow):
 
         lay.addStretch(1)
 
-        # Shortcut reminder chip
-        hk_chip = QFrame()
-        hk_chip.setObjectName("hotkeyChip")
-        hk_lay = QHBoxLayout(hk_chip)
-        hk_lay.setContentsMargins(11, 8, 11, 8)
-        hk_lay.setSpacing(6)
-        hk_icon = QLabel()
-        hk_icon.setPixmap(_make_icon("mic", "#A1A1B2", 15).pixmap(15, 15))
+        # Active Hotkey Glass Chip
+        hk_card = GlassCard(radius=11.0, accent="none")
+        hk_lay = QHBoxLayout(hk_card)
+        hk_lay.setContentsMargins(12, 9, 12, 9)
+        hk_lay.setSpacing(7)
+        hk_ic = QLabel()
+        hk_ic.setPixmap(_make_icon("mic", "#CBD5E1", 15).pixmap(15, 15))
         self.lbl_sidebar_hk = QLabel(f"Hold {self._config.ptt_label}")
-        self.lbl_sidebar_hk.setStyleSheet("font-size: 8.5pt; font-weight: 600; color: #D4D4DC;")
-        hk_lay.addWidget(hk_icon)
+        self.lbl_sidebar_hk.setStyleSheet("font-size: 8.6pt; font-weight: 600; color: #E2E8F0;")
+        hk_lay.addWidget(hk_ic)
         hk_lay.addWidget(self.lbl_sidebar_hk, 1)
-        lay.addWidget(hk_chip)
+        lay.addWidget(hk_card)
 
-        # Built-for-Privacy trust badge card
-        priv = QFrame()
-        priv.setObjectName("privacySideCard")
+        # Emerald Liquid Glass "Built for Privacy" Card
+        priv = GlassCard(radius=14.0, accent="emerald")
         pl = QVBoxLayout(priv)
-        pl.setContentsMargins(12, 12, 12, 12)
+        pl.setContentsMargins(13, 13, 13, 13)
         pl.setSpacing(5)
         ph = QHBoxLayout()
         ph.setSpacing(7)
         sh = QLabel()
         sh.setPixmap(_make_icon("shield", "#34D399", 18).pixmap(18, 18))
         pt = QLabel("Built for Privacy")
-        pt.setObjectName("privacySideTitle")
+        pt.setStyleSheet("font-size: 9.5pt; font-weight: 700; color: #ECFDF5;")
         ph.addWidget(sh)
         ph.addWidget(pt, 1)
         pl.addLayout(ph)
 
-        pb = QLabel("100% offline speech-to-text.\nYour voice never leaves this PC.")
-        pb.setObjectName("privacySideBody")
+        pb = QLabel("100% on-device speech engine.\nZero cloud. Zero tracking.")
+        pb.setStyleSheet("font-size: 8.3pt; color: #94A3B8;")
         pb.setWordWrap(True)
         pl.addWidget(pb)
         lay.addWidget(priv)
@@ -774,78 +787,64 @@ class OrateDashboard(QMainWindow):
         return sb
 
     # ------------------------------------------------------------------
-    # Page 0: Home (Stats + Privacy Banner + Transcript Timeline)
+    # Page 0: Home
     # ------------------------------------------------------------------
 
     def _build_home_page(self) -> QWidget:
         page = QWidget()
         outer = QVBoxLayout(page)
-        outer.setContentsMargins(28, 22, 28, 18)
-        outer.setSpacing(16)
+        outer.setContentsMargins(28, 6, 28, 10)
+        outer.setSpacing(15)
 
-        # Header row
-        hdr = QHBoxLayout()
-        hcol = QVBoxLayout()
-        hcol.setSpacing(2)
-        lbl_t = QLabel("Home")
-        lbl_t.setObjectName("pageTitle")
-        lbl_s = QLabel("Pure on-device dictation — fast, accurate, and completely private")
-        lbl_s.setObjectName("pageSubtitle")
-        hcol.addWidget(lbl_t)
-        hcol.addWidget(lbl_s)
-        hdr.addLayout(hcol, 1)
+        # Hero Privacy & Quick-Dictate Liquid Glass Card
+        hero = GlassCard(radius=18.0, accent="emerald")
+        hl = QHBoxLayout(hero)
+        hl.setContentsMargins(22, 18, 20, 18)
+        hl.setSpacing(16)
 
-        btn_dictate = QPushButton("  Start Dictating")
-        btn_dictate.setObjectName("primaryBtn")
-        btn_dictate.setIcon(_make_icon("mic", "#0B0B0E", 16))
-        btn_dictate.setIconSize(QSize(15, 15))
-        btn_dictate.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_dictate.clicked.connect(self._on_click_start_dictating)
-        hdr.addWidget(btn_dictate)
-        outer.addLayout(hdr)
+        h_icon = QLabel()
+        h_icon.setPixmap(_make_icon("shield", "#34D399", 30).pixmap(30, 30))
+        hl.addWidget(h_icon, 0, Qt.AlignmentFlag.AlignTop)
 
-        # 4 Wispr-style stat cards
-        stats_grid = QGridLayout()
-        stats_grid.setSpacing(12)
-        self.stat_words = self._make_stat_card("WORDS DICTATED", "0", "0 dictations total")
-        self.stat_wpm = self._make_stat_card("AVG SPEED", "—", "vs ~42 WPM typing")
-        self.stat_saved = self._make_stat_card("TIME SAVED", "0 min", "0 day streak")
-        self.stat_lat = self._make_stat_card("LOCAL LATENCY", "—", "100% on-device CPU")
-        for col, card in enumerate((self.stat_words, self.stat_wpm, self.stat_saved, self.stat_lat)):
-            stats_grid.addWidget(card[0], 0, col)
-        outer.addLayout(stats_grid)
+        h_col = QVBoxLayout()
+        h_col.setSpacing(4)
+        ht = QLabel("Built for Privacy — Pure On-Device Dictation")
+        ht.setObjectName("heroTitle")
+        hb = QLabel(
+            "Every word is transcribed locally on your processor and stays strictly on this PC. "
+            "No cloud servers, no accounts, no telemetry, no AI rewriting."
+        )
+        hb.setObjectName("heroBody")
+        hb.setWordWrap(True)
+        h_col.addWidget(ht)
+        h_col.addWidget(hb)
+        hl.addLayout(h_col, 1)
 
-        # Built-for-Privacy Banner
-        banner = QFrame()
-        banner.setObjectName("privacyBanner")
-        bl = QHBoxLayout(banner)
-        bl.setContentsMargins(16, 12, 16, 12)
-        bl.setSpacing(12)
-        b_icon = QLabel()
-        b_icon.setPixmap(_make_icon("shield", "#34D399", 24).pixmap(24, 24))
-        bl.addWidget(b_icon)
+        btn_dict = QPushButton("  Start Dictating")
+        btn_dict.setObjectName("luminousBtn")
+        btn_dict.setIcon(_make_icon("mic", "#0B0F19", 16))
+        btn_dict.setIconSize(QSize(15, 15))
+        btn_dict.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_dict.clicked.connect(self.request_start_dictation.emit)
+        hl.addWidget(btn_dict, 0, Qt.AlignmentFlag.AlignVCenter)
+        outer.addWidget(hero)
 
-        b_txt = QVBoxLayout()
-        b_txt.setSpacing(2)
-        bt1 = QLabel("Built for Privacy — Zero Cloud, Zero Accounts, Zero Telemetry")
-        bt1.setObjectName("privacyBannerTitle")
-        bt2 = QLabel("All audio is transcribed locally on your hardware and saved only in your local SQLite database.")
-        bt2.setObjectName("privacyBannerText")
-        bt2.setWordWrap(True)
-        b_txt.addWidget(bt1)
-        b_txt.addWidget(bt2)
-        bl.addLayout(b_txt, 1)
+        # 4 Frosted Liquid Glass Metric Tiles
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        self.stat_words = self._make_stat_tile("WORDS DICTATED", "0", "0 dictations", "indigo")
+        self.stat_wpm = self._make_stat_tile("AVG SPEED", "—", "vs ~42 WPM typing", "cyan")
+        self.stat_saved = self._make_stat_tile("TIME SAVED", "0 min", "0 day streak", "emerald")
+        self.stat_lat = self._make_stat_tile("LOCAL LATENCY", "—", "100% on-device CPU", "none")
+        for col, tile in enumerate((self.stat_words, self.stat_wpm, self.stat_saved, self.stat_lat)):
+            grid.addWidget(tile[0], 0, col)
+        outer.addLayout(grid)
 
-        pill = QLabel("● 100% OFFLINE")
-        pill.setObjectName("offlinePill")
-        bl.addWidget(pill)
-        outer.addWidget(banner)
-
-        # Search + Filter + Export bar
+        # Search + Filter + Export Controls
         ctrl = QHBoxLayout()
         ctrl.setSpacing(8)
         self.txt_search = QLineEdit()
-        self.txt_search.setObjectName("searchBox")
+        self.txt_search.setObjectName("glassSearch")
         self.txt_search.setPlaceholderText("Search past transcripts or apps…")
         self.txt_search.setClearButtonEnabled(True)
         self.txt_search.textChanged.connect(self.refresh_history)
@@ -861,37 +860,36 @@ class OrateDashboard(QMainWindow):
         ctrl.addWidget(self.btn_filter_star)
 
         btn_export = QPushButton("Export")
-        btn_export.setObjectName("ghostBtn")
+        btn_export.setObjectName("glassBtn")
         btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_export.clicked.connect(self._export_history)
         ctrl.addWidget(btn_export)
 
         btn_clear = QPushButton("Clear")
-        btn_clear.setObjectName("ghostBtn")
+        btn_clear.setObjectName("glassBtn")
         btn_clear.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_clear.clicked.connect(self._clear_history)
         ctrl.addWidget(btn_clear)
         outer.addLayout(ctrl)
 
-        # Scrollable transcript feed
+        # Scrollable glass transcript timeline
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         self._feed_container = QWidget()
         self._feed_container.setObjectName("scrollInner")
         self._feed_lay = QVBoxLayout(self._feed_container)
         self._feed_lay.setContentsMargins(0, 2, 6, 12)
-        self._feed_lay.setSpacing(8)
+        self._feed_lay.setSpacing(10)
         scroll.setWidget(self._feed_container)
         outer.addWidget(scroll, 1)
 
         self._update_filter_buttons()
         return page
 
-    def _make_stat_card(self, label: str, value: str, sub: str) -> tuple[QFrame, QLabel, QLabel]:
-        card = QFrame()
-        card.setObjectName("statCard")
+    def _make_stat_tile(self, label: str, value: str, sub: str, accent: str) -> tuple[GlassCard, QLabel, QLabel]:
+        card = GlassCard(radius=15.0, accent=accent, hoverable=True)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(15, 12, 15, 12)
+        lay.setContentsMargins(16, 13, 16, 13)
         lay.setSpacing(3)
         l_top = QLabel(label)
         l_top.setObjectName("statLabel")
@@ -915,57 +913,54 @@ class OrateDashboard(QMainWindow):
         inner = QWidget()
         inner.setObjectName("scrollInner")
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(28, 22, 28, 24)
+        lay.setContentsMargins(28, 6, 28, 20)
         lay.setSpacing(14)
 
         hdr = QHBoxLayout()
         hcol = QVBoxLayout()
-        hcol.setSpacing(2)
+        hcol.setSpacing(3)
         lt = QLabel("Local Speech Models")
         lt.setObjectName("pageTitle")
-        ls = QLabel("All engines run 100% locally on your CPU — switch anytime with one click")
+        ls = QLabel("Switch on-device engines anytime — runs completely offline on your processor")
         ls.setObjectName("pageSubtitle")
         hcol.addWidget(lt)
         hcol.addWidget(ls)
         hdr.addLayout(hcol, 1)
 
         self.lbl_model_status = QLabel("● Ready")
-        self.lbl_model_status.setObjectName("offlinePill")
+        self.lbl_model_status.setObjectName("offlineTopPill")
         hdr.addWidget(self.lbl_model_status, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(hdr)
 
-        # Model cards container
         self._model_cards_lay = QVBoxLayout()
-        self._model_cards_lay.setSpacing(10)
+        self._model_cards_lay.setSpacing(12)
         lay.addLayout(self._model_cards_lay)
 
-        # Whisper Language Selector Card
-        self._lang_card = QFrame()
-        self._lang_card.setObjectName("sectionCard")
+        # Whisper Language Card
+        self._lang_card = GlassCard(radius=15.0, accent="cyan")
         l_lay = QHBoxLayout(self._lang_card)
-        l_lay.setContentsMargins(16, 14, 16, 14)
+        l_lay.setContentsMargins(18, 15, 18, 15)
         l_col = QVBoxLayout()
         l_col.setSpacing(2)
         lt1 = QLabel("WHISPER LANGUAGE HINT")
         lt1.setObjectName("sectionTitle")
-        lt2 = QLabel("Auto-detect handles English, Hindi, Hinglish, and 99 languages seamlessly.")
-        lt2.setStyleSheet("color: #8A8A9C; font-size: 8.5pt;")
+        lt2 = QLabel("Auto-detect supports English, Hindi, Hinglish, and 99 languages seamlessly.")
+        lt2.setStyleSheet("color: #94A3B8; font-size: 8.6pt;")
         l_col.addWidget(lt1)
         l_col.addWidget(lt2)
         l_lay.addLayout(l_col, 1)
 
         self.cmb_whisper_lang = QComboBox()
-        self.cmb_whisper_lang.setMinimumWidth(240)
+        self.cmb_whisper_lang.setMinimumWidth(250)
         for code, name in WHISPER_LANGUAGES:
             self.cmb_whisper_lang.addItem(name, code)
         self.cmb_whisper_lang.currentIndexChanged.connect(self._save_from_ui)
         l_lay.addWidget(self.cmb_whisper_lang)
         lay.addWidget(self._lang_card)
 
-        # Storage transparency note
         cache_dir = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
-        info_lbl = QLabel(f"Model weights are cached locally at: {cache_dir}")
-        info_lbl.setStyleSheet("color: #6B6B7C; font-size: 8.3pt; padding-top: 4px;")
+        info_lbl = QLabel(f"Local weights cache: {cache_dir}")
+        info_lbl.setStyleSheet("color: #64748B; font-size: 8.3pt; padding-top: 4px;")
         info_lbl.setWordWrap(True)
         lay.addWidget(info_lbl)
 
@@ -989,47 +984,46 @@ class OrateDashboard(QMainWindow):
             is_active = m["id"] == self._config.model_id
             cached = is_model_cached(m["id"])
 
-            card = QFrame()
-            card.setObjectName("modelCardActive" if is_active else "modelCard")
+            card = GlassCard(radius=16.0, accent="emerald" if is_active else "none", hoverable=not is_active)
             cl = QHBoxLayout(card)
-            cl.setContentsMargins(18, 16, 18, 16)
-            cl.setSpacing(14)
+            cl.setContentsMargins(20, 18, 20, 18)
+            cl.setSpacing(16)
 
             left = QVBoxLayout()
-            left.setSpacing(4)
+            left.setSpacing(5)
             top_row = QHBoxLayout()
             top_row.setSpacing(8)
             lbl_n = QLabel(m["name"])
-            lbl_n.setStyleSheet("font-size: 11pt; font-weight: 700; color: #FFFFFF;")
+            lbl_n.setStyleSheet("font-size: 11.5pt; font-weight: 700; color: #FFFFFF;")
             top_row.addWidget(lbl_n)
 
             if is_active:
                 b_act = QLabel("ACTIVE")
-                b_act.setObjectName("localTag")
+                b_act.setObjectName("localBadge")
                 top_row.addWidget(b_act)
 
             b_cache = QLabel("Downloaded" if cached else m["size_label"])
-            b_cache.setObjectName("entryAppPill")
+            b_cache.setObjectName("appChip")
             top_row.addWidget(b_cache)
             top_row.addStretch(1)
             left.addLayout(top_row)
 
             lbl_lang = QLabel(m["languages_label"])
-            lbl_lang.setStyleSheet("font-size: 8.8pt; font-weight: 600; color: #B4B4C6;")
+            lbl_lang.setStyleSheet("font-size: 8.9pt; font-weight: 600; color: #CBD5E1;")
             left.addWidget(lbl_lang)
 
             lbl_desc = QLabel(m["description"])
-            lbl_desc.setStyleSheet("font-size: 8.8pt; color: #8A8A9C;")
+            lbl_desc.setStyleSheet("font-size: 8.8pt; color: #94A3B8;")
             lbl_desc.setWordWrap(True)
             left.addWidget(lbl_desc)
             cl.addLayout(left, 1)
 
             btn = QPushButton("Active" if is_active else ("Use Model" if cached else "Download && Use"))
-            btn.setObjectName("ghostBtn" if is_active else "primaryBtn")
+            btn.setObjectName("glassBtn" if is_active else "luminousBtn")
             btn.setEnabled(not is_active and not self._model_busy)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             mid = m["id"]
-            btn.clicked.connect(lambda checked=False, _m=mid: self._on_select_model_card(_m))
+            btn.clicked.connect(lambda checked=False, _m=mid: self.request_model_select.emit(_m))
             cl.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
             self._model_cards_lay.addWidget(card)
@@ -1048,7 +1042,7 @@ class OrateDashboard(QMainWindow):
         inner = QWidget()
         inner.setObjectName("scrollInner")
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(28, 22, 28, 24)
+        lay.setContentsMargins(28, 6, 28, 22)
         lay.setSpacing(14)
 
         lt = QLabel("Settings")
@@ -1059,7 +1053,7 @@ class OrateDashboard(QMainWindow):
         lay.addWidget(ls)
 
         # Card 1: Hotkeys
-        hk_card, hk_lay = self._make_section_card("DICTATION HOTKEY")
+        hk_card, hk_lay = self._make_glass_section("DICTATION HOTKEY", accent="indigo")
         preset_row = QHBoxLayout()
         preset_row.setSpacing(8)
         self._preset_btns: list[tuple[dict, QPushButton]] = []
@@ -1088,35 +1082,54 @@ class OrateDashboard(QMainWindow):
             "Hold to talk • Tap Space or Alt while holding to lock Hands-Free • Esc cancels\n"
             "Shift+Alt+Z pastes last dictation • Shift+Alt+X copies last dictation"
         )
-        hk_hint.setStyleSheet("font-size: 8.5pt; color: #7C7C8E;")
+        hk_hint.setStyleSheet("font-size: 8.5pt; color: #94A3B8;")
         hk_lay.addWidget(hk_hint)
         lay.addWidget(hk_card)
 
         # Card 2: Microphone
-        mic_card, mic_lay = self._make_section_card("MICROPHONE")
+        mic_card, mic_lay = self._make_glass_section("MICROPHONE", accent="cyan")
         mic_row = QHBoxLayout()
         self.cmb_mic = QComboBox()
         self.cmb_mic.currentIndexChanged.connect(self._on_mic_changed)
         btn_ref = QPushButton("Refresh")
-        btn_ref.setObjectName("ghostBtn")
+        btn_ref.setObjectName("glassBtn")
         btn_ref.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_ref.clicked.connect(self._populate_mics)
         mic_row.addWidget(self.cmb_mic, 1)
         mic_row.addWidget(btn_ref)
         mic_lay.addLayout(mic_row)
-        self.mic_meter = MicLevelMeter()
+        self.mic_meter = GlassMicMeter()
         mic_lay.addWidget(self.mic_meter)
         lay.addWidget(mic_card)
 
-        # Card 3: Floating Pill & Audio
-        beh_card, beh_lay = self._make_section_card("FLOATING PILL & AUDIO BEHAVIOR")
-        self.chk_hide_idle = QCheckBox("Hide floating pill when idle (show only while dictating)")
-        self.chk_mute = QCheckBox("Mute system audio automatically while dictating")
-        self.chk_sounds = QCheckBox("Play subtle start / stop acoustic cues")
-        self.chk_clipboard = QCheckBox("Restore previous clipboard after pasting")
-        self.chk_trailing_space = QCheckBox("Add trailing space after each dictation")
-        self.chk_startup = QCheckBox("Launch Orate automatically on Windows startup (starts silently in tray)")
-        for chk in (
+        # Card 3: Floating Pill & Audio (Animated Liquid Glass Switches!)
+        beh_card, beh_lay = self._make_glass_section("FLOATING PILL & AUDIO BEHAVIOR", accent="none")
+        self.chk_hide_idle = GlassSettingRow(
+            "Hide floating pill when idle",
+            "Only show the waveform pill while actively dictating",
+        )
+        self.chk_mute = GlassSettingRow(
+            "Mute system audio while dictating",
+            "Automatically silences speakers/music during recording and restores on release",
+        )
+        self.chk_sounds = GlassSettingRow(
+            "Subtle acoustic cues",
+            "Play soft studio chimes on start, stop, and cancel",
+        )
+        self.chk_clipboard = GlassSettingRow(
+            "Restore previous clipboard after pasting",
+            "Keeps whatever you had copied intact after dictation pastes",
+        )
+        self.chk_trailing_space = GlassSettingRow(
+            "Add trailing space after each dictation",
+            "Convenient when dictating multiple sentences back-to-back",
+        )
+        self.chk_startup = GlassSettingRow(
+            "Launch Orate at Windows startup",
+            "Starts silently in the system tray with zero popup windows",
+        )
+
+        for row in (
             self.chk_hide_idle,
             self.chk_mute,
             self.chk_sounds,
@@ -1124,14 +1137,16 @@ class OrateDashboard(QMainWindow):
             self.chk_trailing_space,
             self.chk_startup,
         ):
-            chk.toggled.connect(self._save_from_ui)
-            beh_lay.addWidget(chk)
+            row.toggled.connect(self._save_from_ui)
+            beh_lay.addWidget(row)
 
         dock_row = QHBoxLayout()
-        dock_row.setContentsMargins(0, 6, 0, 0)
-        dock_row.addWidget(QLabel("Floating pill dock position:"))
+        dock_row.setContentsMargins(0, 8, 0, 0)
+        dock_lbl = QLabel("Floating pill dock position:")
+        dock_lbl.setStyleSheet("font-size: 9.5pt; font-weight: 500; color: #F1F5F9;")
+        dock_row.addWidget(dock_lbl)
         self.cmb_dock = QComboBox()
-        self.cmb_dock.setMinimumHeight(32)
+        self.cmb_dock.setMinimumHeight(34)
         self.cmb_dock.addItem("Bottom center (above taskbar)", "bottom")
         self.cmb_dock.addItem("Top center", "top")
         self.cmb_dock.currentIndexChanged.connect(self._save_from_ui)
@@ -1140,29 +1155,29 @@ class OrateDashboard(QMainWindow):
         lay.addWidget(beh_card)
 
         # Card 4: Privacy & Data Ownership
-        priv_card, priv_lay = self._make_section_card("PRIVACY & LOCAL DATA")
+        priv_card, priv_lay = self._make_glass_section("PRIVACY & LOCAL DATA", accent="emerald")
         priv_desc = QLabel(
-            f"Orate stores your config and transcripts exclusively on this computer ({HISTORY_DB_PATH}).\n"
-            "No audio recordings are ever saved to disk or transmitted over the internet."
+            f"All config and transcripts stay exclusively on your PC ({HISTORY_DB_PATH}).\n"
+            "No voice audio is ever written to disk or sent to any external server."
         )
-        priv_desc.setStyleSheet("font-size: 8.6pt; color: #9090A2;")
+        priv_desc.setStyleSheet("font-size: 8.7pt; color: #CBD5E1;")
         priv_desc.setWordWrap(True)
         priv_lay.addWidget(priv_desc)
 
         priv_btns = QHBoxLayout()
         priv_btns.setSpacing(8)
         btn_open_dir = QPushButton("Open Data Folder")
-        btn_open_dir.setObjectName("ghostBtn")
+        btn_open_dir.setObjectName("glassBtn")
         btn_open_dir.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_open_dir.clicked.connect(self._open_data_folder)
 
         btn_exp = QPushButton("Export Transcripts…")
-        btn_exp.setObjectName("ghostBtn")
+        btn_exp.setObjectName("glassBtn")
         btn_exp.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_exp.clicked.connect(self._export_history)
 
         btn_wipe = QPushButton("Delete All History")
-        btn_wipe.setObjectName("dangerBtn")
+        btn_wipe.setObjectName("dangerGlassBtn")
         btn_wipe.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_wipe.clicked.connect(self._clear_history)
 
@@ -1181,11 +1196,10 @@ class OrateDashboard(QMainWindow):
         outer.addWidget(scroll)
         return page
 
-    def _make_section_card(self, title: str) -> tuple[QFrame, QVBoxLayout]:
-        card = QFrame()
-        card.setObjectName("sectionCard")
+    def _make_glass_section(self, title: str, accent: str = "none") -> tuple[GlassCard, QVBoxLayout]:
+        card = GlassCard(radius=16.0, accent=accent)
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(18, 15, 18, 16)
+        lay.setContentsMargins(20, 16, 20, 18)
         lay.setSpacing(10)
         sec = QLabel(title)
         sec.setObjectName("sectionTitle")
@@ -1202,7 +1216,7 @@ class OrateDashboard(QMainWindow):
         for i, btn in enumerate(self._nav_btns):
             active = i == index
             btn.setObjectName("navBtnActive" if active else "navBtn")
-            btn.setIcon(_make_icon(icon_kinds[i], "#FFFFFF" if active else "#8E8EA0", 18))
+            btn.setIcon(_make_icon(icon_kinds[i], "#FFFFFF" if active else "#94A3B8", 18))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
@@ -1268,11 +1282,9 @@ class OrateDashboard(QMainWindow):
     # ------------------------------------------------------------------
 
     def refresh_history(self) -> None:
-        # 1. Refresh stat cards
         st = self._history.get_stats()
         self.stat_words[1].setText(f"{st.total_words:,}")
         self.stat_words[2].setText(f"{st.total_dictations} {'dictation' if st.total_dictations == 1 else 'dictations'}")
-
         self.stat_wpm[1].setText(f"{st.avg_wpm} WPM" if st.avg_wpm > 0 else "—")
         if st.time_saved_min >= 60:
             self.stat_saved[1].setText(f"{st.time_saved_min / 60.0:.1f} hr")
@@ -1287,7 +1299,6 @@ class OrateDashboard(QMainWindow):
         )
         self.stat_lat[1].setText(f"{st.avg_latency_ms} ms" if st.avg_latency_ms > 0 else "—")
 
-        # 2. Rebuild date-grouped feed
         while self._feed_lay.count():
             item = self._feed_lay.takeAt(0)
             w = item.widget()
@@ -1299,31 +1310,30 @@ class OrateDashboard(QMainWindow):
         entries = self._history.list_entries(query=query, starred_only=self._starred_only, limit=200)
 
         if not entries:
-            empty = QFrame()
-            empty.setObjectName("sectionCard")
+            empty = GlassCard(radius=16.0, accent="none")
             el = QVBoxLayout(empty)
-            el.setContentsMargins(24, 38, 24, 38)
+            el.setContentsMargins(24, 40, 24, 40)
             el.setSpacing(8)
             el.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
             e_icon = QLabel()
             e_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            e_icon.setPixmap(make_tray_icon().pixmap(42, 42))
+            e_icon.setPixmap(make_tray_icon().pixmap(44, 44))
             el.addWidget(e_icon)
 
             if query or self._starred_only:
                 e1 = QLabel("No matching transcripts")
                 e2 = QLabel("Try clearing your search or filter.")
             else:
-                e1 = QLabel("Your transcripts appear here")
+                e1 = QLabel("Your private transcripts appear here")
                 e2 = QLabel(
                     f"Hold {self._config.ptt_label} anywhere on Windows, speak, and release.\n"
                     "Everything is transcribed locally and never leaves your PC."
                 )
             e1.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            e1.setStyleSheet("font-size: 11.5pt; font-weight: 700; color: #FFFFFF;")
+            e1.setStyleSheet("font-size: 12pt; font-weight: 700; color: #FFFFFF;")
             e2.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            e2.setStyleSheet("font-size: 9pt; color: #8A8A9C;")
+            e2.setStyleSheet("font-size: 9pt; color: #94A3B8;")
             el.addWidget(e1)
             el.addWidget(e2)
             self._feed_lay.addWidget(empty)
@@ -1351,7 +1361,7 @@ class OrateDashboard(QMainWindow):
                 self._feed_lay.addWidget(hdr)
                 last_group = group
 
-            card = TranscriptCard(entry)
+            card = GlassTranscriptCard(entry)
             card.starred_toggled.connect(self._on_toggle_star)
             card.deleted.connect(self._on_delete_entry)
             self._feed_lay.addWidget(card)
@@ -1362,17 +1372,14 @@ class OrateDashboard(QMainWindow):
     # Actions & Handlers
     # ------------------------------------------------------------------
 
-    def _on_click_start_dictating(self) -> None:
-        self.request_start_dictation.emit()
-
     def _set_filter(self, starred_only: bool) -> None:
         self._starred_only = starred_only
         self._update_filter_buttons()
         self.refresh_history()
 
     def _update_filter_buttons(self) -> None:
-        self.btn_filter_all.setObjectName("filterBtnActive" if not self._starred_only else "filterBtn")
-        self.btn_filter_star.setObjectName("filterBtnActive" if self._starred_only else "filterBtn")
+        self.btn_filter_all.setObjectName("glassBtnActive" if not self._starred_only else "glassBtn")
+        self.btn_filter_star.setObjectName("glassBtnActive" if self._starred_only else "glassBtn")
         for b in (self.btn_filter_all, self.btn_filter_star):
             b.style().unpolish(b)
             b.style().polish(b)
@@ -1415,9 +1422,6 @@ class OrateDashboard(QMainWindow):
     def _open_data_folder(self) -> None:
         APPDATA_DIR.mkdir(parents=True, exist_ok=True)
         os.startfile(str(APPDATA_DIR))
-
-    def _on_select_model_card(self, model_id: str) -> None:
-        self.request_model_select.emit(model_id)
 
     def _refresh_hotkey_ui(self) -> None:
         self.lbl_active_hk.setText(f"Active shortcut: {self._config.ptt_label}")
@@ -1511,13 +1515,12 @@ class OrateDashboard(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        _enable_win11_dark_titlebar(int(self.winId()))
+        enable_win_acrylic(int(self.winId()))
         if self._stack.currentIndex() == 2:
             self._restart_mic_meter()
             self._meter_timer.start()
 
     def closeEvent(self, event) -> None:
-        # Close hides dashboard to tray so Orate keeps running silently in background!
         if self._capturing:
             self._stop_capture_ui()
             self.request_capture_stop.emit()

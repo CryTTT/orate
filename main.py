@@ -55,17 +55,44 @@ def _signal_existing_instance() -> None:
         pass
 
 
+def _set_windows_app_id() -> None:
+    """Ensure Windows Taskbar displays Orate's own icon instead of grouping under Python."""
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Orate.LocalSpeechToText.App.1")
+    except Exception:
+        pass
+
+
+def _load_app_icon():
+    from PySide6.QtGui import QIcon
+    from src.tray import make_tray_icon
+
+    candidates = []
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(sys._MEIPASS) / "assets" / "orate.ico")
+    candidates.append(Path(__file__).resolve().parent / "assets" / "orate.ico")
+    for p in candidates:
+        if p.exists():
+            ic = QIcon(str(p))
+            if not ic.isNull():
+                return ic
+    return make_tray_icon()
+
+
 def main() -> int:
-    start_hidden = "--background" in sys.argv or "--minimized" in sys.argv
+    _set_windows_app_id()
+    # Always start silently in the system tray + floating pill; UI opens only when user clicks tray icon.
+    open_ui_flag = "--show" in sys.argv
 
     mutex = _acquire_single_instance_mutex()
     if mutex is None:
-        if not start_hidden:
+        # If Orate is already running, clicking the tray/shortcut wakes the existing Dashboard only on --show
+        if open_ui_flag:
             _signal_existing_instance()
         return 0
 
     _setup_logging()
-    logging.getLogger("orate").info("Starting Orate (background=%s)...", start_hidden)
+    logging.getLogger("orate").info("Starting Orate (silent tray mode, show=%s)...", open_ui_flag)
 
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
@@ -76,11 +103,13 @@ def main() -> int:
 
     qt_app = QApplication(sys.argv)
     qt_app.setApplicationName("Orate")
+    qt_app.setApplicationDisplayName("Orate")
+    qt_app.setWindowIcon(_load_app_icon())
     qt_app.setQuitOnLastWindowClosed(False)
 
     from src.app import OrateApp
 
-    controller = OrateApp(qt_app, start_hidden=start_hidden)
+    controller = OrateApp(qt_app, start_hidden=(not open_ui_flag))
     try:
         return qt_app.exec()
     finally:
