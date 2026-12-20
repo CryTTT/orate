@@ -107,6 +107,9 @@ def main() -> int:
     qt_app.setWindowIcon(_load_app_icon())
     qt_app.setQuitOnLastWindowClosed(False)
 
+    from src.fonts import load_bundled_fonts
+    load_bundled_fonts(qt_app)
+
     from src.app import OrateApp
 
     controller = OrateApp(qt_app, start_hidden=(not open_ui_flag))

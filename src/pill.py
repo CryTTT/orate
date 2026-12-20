@@ -111,9 +111,9 @@ class FlowPill(QWidget):
         self._cancel_rect = QRectF()
         self._stop_rect = QRectF()
 
-        self._font_tip = QFont("Segoe UI", 9)
+        self._font_tip = QFont("Plus Jakarta Sans", 9)
         self._font_tip.setWeight(QFont.Weight.Medium)
-        self._font_status = QFont("Segoe UI", 9)
+        self._font_status = QFont("Plus Jakarta Sans", 9)
         self._font_status.setWeight(QFont.Weight.Medium)
 
         # 60 FPS animation loop (automatically sleeps when hidden/idle at rest)
