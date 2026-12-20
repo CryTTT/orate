@@ -92,32 +92,38 @@ def main() -> int:
         return 0
 
     _setup_logging()
-    logging.getLogger("orate").info("Starting Orate (silent tray mode, show=%s)...", open_ui_flag)
+    log = logging.getLogger("orate")
+    log.info("Starting Orate (silent tray mode, show=%s)...", open_ui_flag)
 
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication
-
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-
-    qt_app = QApplication(sys.argv)
-    qt_app.setApplicationName("Orate")
-    qt_app.setApplicationDisplayName("Orate")
-    qt_app.setWindowIcon(_load_app_icon())
-    qt_app.setQuitOnLastWindowClosed(False)
-
-    from src.fonts import load_bundled_fonts
-    load_bundled_fonts(qt_app)
-
-    from src.app import OrateApp
-
-    controller = OrateApp(qt_app, start_hidden=(not open_ui_flag))
+    controller = None
     try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
+
+        qt_app = QApplication(sys.argv)
+        qt_app.setApplicationName("Orate")
+        qt_app.setApplicationDisplayName("Orate")
+        qt_app.setWindowIcon(_load_app_icon())
+        qt_app.setQuitOnLastWindowClosed(False)
+
+        from src.fonts import load_bundled_fonts
+        load_bundled_fonts(qt_app)
+
+        from src.app import OrateApp
+
+        controller = OrateApp(qt_app, start_hidden=(not open_ui_flag))
         return qt_app.exec()
+    except Exception:
+        log.exception("Fatal error during Orate startup/runtime")
+        raise
     finally:
-        controller.muter.restore()
-        controller.hotkeys.stop()
+        if controller is not None:
+            controller.muter.restore()
+            controller.hotkeys.stop()
         ctypes.windll.kernel32.CloseHandle(mutex)
 
 

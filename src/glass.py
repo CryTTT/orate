@@ -1,11 +1,12 @@
-"""Heavy Liquid Metal & High-Contrast Smoked Crystal Glass primitives for Orate.
+"""Soft Twilight Silk & Warm Frosted Pearl Glass primitives for Orate.
 
-Two-layer monochrome material system:
-- Outer Chassis (LiquidGlassShell): deep brushed gunmetal obsidian with bold diagonal
-  liquid-mercury reflections and a machined multi-stop chrome outer bezel.
-- Elevated Glass Surfaces (GlassCard / GlassTranscriptWell): distinctly lighter frosted
-  silver-graphite crystal panels with thick specular glass meniscus, crisp metallic
-  rims, and clear figure-ground separation from the dark chassis.
+Gentle, cozy, non-technical material system:
+- Outer Canvas (LiquidGlassShell): velvety warm twilight-cashmere base with dreamy
+  moonlight-ivory and whisper-mist diffused blooms and soft 26px corners.
+- Surfaces (GlassCard): pillowy warm frosted silk panels with whisper-soft pearl rims
+  and serene tonal separation — zero harsh metallic bevels, zero tech-bro chrome.
+- Controls (MechanicalKeycap / GlassSwitch / GlassMicMeter): tactile, rounded, warm
+  frosted-pearl elements designed to feel calm and welcoming rather than industrial.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from .fonts import FONT_BRAND, FONT_MONO, FONT_SANS
+from .fonts import FONT_BRAND, FONT_SANS
 
 
 def enable_win_acrylic(hwnd: int) -> None:
@@ -40,7 +41,7 @@ def enable_win_acrylic(hwnd: int) -> None:
 
 
 class LiquidChromeLogo(QWidget):
-    """Machined liquid-chrome rounded badge with 5 polished silver waveform bars."""
+    """Soft frosted-pearl pebble badge with 5 gentle warm-ivory voice bars."""
 
     def __init__(self, size: int = 30, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -52,46 +53,35 @@ class LiquidChromeLogo(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         s = float(self.width())
         r = QRectF(0.8, 0.8, s - 1.6, s - 1.6)
-        rad = s * 0.28
+        rad = s * 0.36
 
         path = QPainterPath()
         path.addRoundedRect(r, rad, rad)
 
-        # Brushed dark titanium tile fill
         bg = QLinearGradient(0, 0, s, s)
-        bg.setColorAt(0.0, QColor(62, 65, 74))
-        bg.setColorAt(0.45, QColor(24, 25, 30))
-        bg.setColorAt(1.0, QColor(42, 45, 52))
+        bg.setColorAt(0.0, QColor(74, 68, 78, 225))
+        bg.setColorAt(1.0, QColor(46, 42, 50, 235))
         p.fillPath(path, bg)
 
-        # Curved top crystal sheen
         p.save()
         p.setClipPath(path)
-        sheen = QLinearGradient(0, 0, 0, s * 0.5)
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 58))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        sheen = QRadialGradient(QPointF(s * 0.30, s * 0.18), s * 0.72)
+        sheen.setColorAt(0.0, QColor(255, 248, 240, 56))
+        sheen.setColorAt(1.0, QColor(255, 248, 240, 0))
         p.fillRect(r, sheen)
         p.restore()
 
-        # Polished chrome rim
-        rim = QLinearGradient(0, 0, s, s)
-        rim.setColorAt(0.0, QColor(255, 255, 255, 195))
-        rim.setColorAt(0.5, QColor(180, 186, 198, 70))
-        rim.setColorAt(1.0, QColor(255, 255, 255, 140))
-        p.setPen(QPen(rim, 1.15))
+        p.setPen(QPen(QColor(255, 248, 240, 82), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
 
-        # 5 liquid-silver waveform bars
-        heights = [0.24, 0.44, 0.60, 0.44, 0.24]
+        heights = [0.24, 0.42, 0.56, 0.42, 0.24]
         bw = s * 0.088
         gap = s * 0.068
         tw = len(heights) * bw + (len(heights) - 1) * gap
         x0 = (s - tw) / 2.0
         p.setPen(Qt.PenStyle.NoPen)
-        bar_grad = QLinearGradient(0, s * 0.2, 0, s * 0.8)
-        bar_grad.setColorAt(0.0, QColor(255, 255, 255))
-        bar_grad.setColorAt(1.0, QColor(200, 206, 218))
-        p.setBrush(bar_grad)
+        p.setBrush(QColor(252, 247, 240, 242))
         for i, hf in enumerate(heights):
             bh = s * hf
             p.drawRoundedRect(QRectF(x0 + i * (bw + gap), (s - bh) / 2.0, bw, bh), bw / 2.0, bw / 2.0)
@@ -99,7 +89,7 @@ class LiquidChromeLogo(QWidget):
 
 
 class LiquidChromeWordmark(QWidget):
-    """Sculptural Instrument Serif Italic 'Orate' cast in brushed liquid chrome silver."""
+    """Sculptural Instrument Serif Italic 'Orate' in soft warm moonlight pearl."""
 
     def __init__(self, text: str = "Orate", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -122,22 +112,20 @@ class LiquidChromeWordmark(QWidget):
         path.addText(QPointF(2.0, baseline), self._font, self._text)
 
         p.save()
-        p.translate(0.0, 1.5)
-        p.fillPath(path, QColor(0, 0, 0, 170))
+        p.translate(0.0, 1.2)
+        p.fillPath(path, QColor(12, 10, 16, 110))
         p.restore()
 
-        chrome = QLinearGradient(0, 4, self.width(), self.height() - 4)
-        chrome.setColorAt(0.0, QColor(255, 255, 255, 255))
-        chrome.setColorAt(0.28, QColor(206, 212, 224, 255))
-        chrome.setColorAt(0.52, QColor(255, 255, 255, 255))
-        chrome.setColorAt(0.78, QColor(162, 169, 182, 255))
-        chrome.setColorAt(1.0, QColor(242, 245, 250, 255))
-        p.fillPath(path, chrome)
+        pearl = QLinearGradient(0, 4, self.width(), self.height() - 4)
+        pearl.setColorAt(0.0, QColor(255, 252, 247, 255))
+        pearl.setColorAt(0.55, QColor(242, 235, 228, 255))
+        pearl.setColorAt(1.0, QColor(255, 250, 244, 255))
+        p.fillPath(path, pearl)
         p.end()
 
 
 class LiquidGlassShell(QWidget):
-    """Deep machined liquid-gunmetal outer chassis with sweeping chrome reflections."""
+    """Velvety warm twilight-cashmere outer shell with soft moonlight & rose-mist clouds."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -150,80 +138,55 @@ class LiquidGlassShell(QWidget):
         w = float(self.width())
         h = float(self.height())
         rect = QRectF(1.2, 1.2, w - 2.4, h - 2.4)
-        radius = 22.0
+        radius = 26.0
 
         clip = QPainterPath()
         clip.addRoundedRect(rect, radius, radius)
         p.setClipPath(clip)
 
-        # 1. Deep liquid obsidian-gunmetal base
+        # 1. Soft velvety twilight-cashmere base (warm, calm, zero cold black terminal feel)
         base = QLinearGradient(0, 0, w, h)
-        base.setColorAt(0.0, QColor(16, 17, 21, 252))
-        base.setColorAt(0.42, QColor(8, 9, 11, 254))
-        base.setColorAt(0.78, QColor(13, 14, 18, 253))
-        base.setColorAt(1.0, QColor(7, 8, 10, 254))
+        base.setColorAt(0.00, QColor(36, 34, 42, 252))
+        base.setColorAt(0.45, QColor(27, 25, 31, 254))
+        base.setColorAt(1.00, QColor(33, 30, 38, 253))
         p.fillRect(rect, base)
 
-        # 2. Bold brushed liquid-mercury ambient pools
-        m1 = QRadialGradient(QPointF(w * 0.12, h * 0.03), w * 0.48)
-        m1.setColorAt(0.0, QColor(255, 255, 255, 58))
-        m1.setColorAt(0.42, QColor(210, 218, 232, 22))
-        m1.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.fillRect(rect, m1)
+        # 2. Gentle warm candlelight-ivory & soft blush-mist ambient pools
+        c1 = QRadialGradient(QPointF(w * 0.20, h * 0.12), w * 0.56)
+        c1.setColorAt(0.0, QColor(255, 242, 230, 30))
+        c1.setColorAt(0.55, QColor(245, 232, 224, 10))
+        c1.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.fillRect(rect, c1)
 
-        m2 = QRadialGradient(QPointF(w * 0.88, h * 0.08), w * 0.40)
-        m2.setColorAt(0.0, QColor(240, 245, 255, 42))
-        m2.setColorAt(0.50, QColor(180, 188, 204, 14))
-        m2.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.fillRect(rect, m2)
+        c2 = QRadialGradient(QPointF(w * 0.82, h * 0.22), w * 0.48)
+        c2.setColorAt(0.0, QColor(232, 222, 244, 24))
+        c2.setColorAt(0.60, QColor(215, 206, 228, 8))
+        c2.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.fillRect(rect, c2)
 
-        m3 = QRadialGradient(QPointF(w * 0.82, h * 0.96), w * 0.44)
-        m3.setColorAt(0.0, QColor(225, 232, 245, 34))
-        m3.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.fillRect(rect, m3)
+        c3 = QRadialGradient(QPointF(w * 0.50, h * 0.88), w * 0.52)
+        c3.setColorAt(0.0, QColor(252, 238, 228, 22))
+        c3.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.fillRect(rect, c3)
 
-        # 3. Diagonal liquid-crystal sheen sweep across top plane
-        streak = QPainterPath()
-        streak.moveTo(0, 0)
-        streak.lineTo(w * 0.72, 0)
-        streak.cubicTo(w * 0.54, h * 0.16, w * 0.24, h * 0.18, 0, h * 0.28)
-        streak.closeSubpath()
-        sg = QLinearGradient(0, 0, w * 0.48, h * 0.25)
-        sg.setColorAt(0.0, QColor(255, 255, 255, 28))
-        sg.setColorAt(0.6, QColor(255, 255, 255, 8))
-        sg.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillPath(streak, sg)
-
-        # 4. Crisp outer liquid-chrome bevel frame
+        # 3. Delicate whisper-soft frosted pearl border
         p.setClipping(False)
-        inner_r = rect.adjusted(1.5, 1.5, -1.5, -1.5)
-        inner_path = QPainterPath()
-        inner_path.addRoundedRect(inner_r, radius - 1.5, radius - 1.5)
-        p.setPen(QPen(QColor(0, 0, 0, 165), 1.3))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(inner_path)
-
         rim = QLinearGradient(0, 0, w, h)
-        rim.setColorAt(0.0, QColor(255, 255, 255, 175))
-        rim.setColorAt(0.24, QColor(210, 216, 228, 72))
-        rim.setColorAt(0.52, QColor(255, 255, 255, 32))
-        rim.setColorAt(0.80, QColor(232, 238, 248, 92))
-        rim.setColorAt(1.0, QColor(255, 255, 255, 138))
-        p.setPen(QPen(rim, 1.5))
+        rim.setColorAt(0.0, QColor(255, 248, 240, 76))
+        rim.setColorAt(0.5, QColor(240, 232, 226, 28))
+        rim.setColorAt(1.0, QColor(255, 248, 240, 56))
+        p.setPen(QPen(rim, 1.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(clip)
         p.end()
 
 
 class GlassCard(QFrame):
-    """Distinctly elevated frosted silver-graphite Liquid Glass panel with heavy chrome rim.
-
-    Visibly differentiated in tone from the deep gunmetal outer chassis so content chambers
-    stand out cleanly without needing extra boxes or buttons.
-    """
+    """Soft, pillowy warm frosted-silk panel with gentle translucent glow."""
 
     def __init__(
         self,
-        radius: float = 18.0,
+        radius: float = 20.0,
         emphasized: bool = False,
         hoverable: bool = False,
         dotted: bool = False,
@@ -270,94 +233,47 @@ class GlassCard(QFrame):
         p.save()
         p.setClipPath(path)
 
-        # 1. Distinctly separated frosted smoked-silver/graphite glass body
+        # Warm soft frosted-cashmere fill
         if self._elevated_surface:
-            # Elevated smoked-silver crystal chamber (clearly lighter than the #090A0C outer chassis!)
-            fill = QLinearGradient(0, 0, w * 0.35, h)
-            fill.setColorAt(0.0, QColor(36, 39, 46, 232))
-            fill.setColorAt(0.35, QColor(26, 28, 34, 236))
-            fill.setColorAt(0.82, QColor(22, 24, 29, 240))
-            fill.setColorAt(1.0, QColor(31, 34, 41, 236))
+            fill = QLinearGradient(0, 0, 0, h)
+            fill.setColorAt(0.0, QColor(52, 48, 58, 224))
+            fill.setColorAt(1.0, QColor(40, 37, 46, 232))
             p.fillRect(r, fill)
         else:
-            boost = 1.35 if (self._hovered or self._emphasized) else 1.0
+            lift = 10 if (self._hovered or self._emphasized) else 0
             fill = QLinearGradient(0, 0, w * 0.25, h)
-            fill.setColorAt(0.0, QColor(42, 45, 54, min(245, int(195 * boost))))
-            fill.setColorAt(0.40, QColor(25, 27, 33, min(245, int(190 * boost))))
-            fill.setColorAt(0.80, QColor(20, 22, 27, min(245, int(195 * boost))))
-            fill.setColorAt(1.0, QColor(34, 37, 45, min(245, int(200 * boost))))
+            fill.setColorAt(0.0, QColor(50 + lift, 46 + lift, 56 + lift, 206))
+            fill.setColorAt(1.0, QColor(38 + lift, 35 + lift, 44 + lift, 214))
             p.fillRect(r, fill)
 
-        # 2. Curved liquid-glass upper specular meniscus reflection
-        meniscus = QPainterPath()
-        meniscus.moveTo(0, 0)
-        meniscus.lineTo(w, 0)
-        meniscus.lineTo(w, min(38.0, h * 0.28))
-        meniscus.cubicTo(w * 0.64, min(18.0, h * 0.14), w * 0.36, min(46.0, h * 0.34), 0, min(28.0, h * 0.22))
-        meniscus.closeSubpath()
-        mg = QLinearGradient(0, 0, 0, min(48.0, h * 0.35))
-        mg.setColorAt(0.0, QColor(255, 255, 255, 58 if self._emphasized else 40))
-        mg.setColorAt(0.55, QColor(255, 255, 255, 16 if self._emphasized else 11))
-        mg.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillPath(meniscus, mg)
-
-        # 3. Diagonal brushed liquid-platinum sheen in corner
-        rg = QRadialGradient(QPointF(w * 0.10, h * 0.05), max(w, h) * 0.62)
-        rg.setColorAt(0.0, QColor(255, 255, 255, 36 if self._emphasized else 22))
-        rg.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.fillRect(r, rg)
-
-        if self._dotted:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 18))
-            for y in range(12, int(h), 14):
-                for x in range(12, int(w), 14):
-                    p.drawEllipse(QPointF(x, y), 0.7, 0.7)
-
-        # 4. Crisp top crystal bevel highlight + deep bottom glass shadow
-        p.setPen(QPen(QColor(255, 255, 255, 118 if (self._hovered or self._emphasized) else 76), 1.0))
-        p.drawLine(QPointF(self._radius, 1.8), QPointF(w - self._radius, 1.8))
-        p.setPen(QPen(QColor(0, 0, 0, 145), 1.5))
-        p.drawLine(QPointF(self._radius, h - 2.0), QPointF(w - self._radius, h - 2.0))
+        # Whisper-soft top warm ivory sheen
+        sheen = QLinearGradient(0, 0, 0, min(52.0, h * 0.35))
+        sheen.setColorAt(0.0, QColor(255, 248, 242, 28 if self._emphasized else 18))
+        sheen.setColorAt(1.0, QColor(255, 248, 242, 0))
+        p.fillRect(QRectF(r.left(), r.top(), r.width(), min(52.0, h * 0.35)), sheen)
         p.restore()
 
-        # 5. Polished liquid-chrome multi-stop metallic rim
-        rim = QLinearGradient(0, 0, w, h)
-        if self._emphasized:
-            rim.setColorAt(0.0, QColor(255, 255, 255, 235))
-            rim.setColorAt(0.30, QColor(210, 216, 228, 108))
-            rim.setColorAt(0.65, QColor(255, 255, 255, 68))
-            rim.setColorAt(1.0, QColor(255, 255, 255, 175))
-        elif self._hovered:
-            rim.setColorAt(0.0, QColor(255, 255, 255, 185))
-            rim.setColorAt(0.35, QColor(205, 212, 224, 78))
-            rim.setColorAt(0.70, QColor(255, 255, 255, 50))
-            rim.setColorAt(1.0, QColor(255, 255, 255, 130))
-        else:
-            rim.setColorAt(0.0, QColor(255, 255, 255, 145))
-            rim.setColorAt(0.30, QColor(205, 212, 224, 54))
-            rim.setColorAt(0.68, QColor(255, 255, 255, 34))
-            rim.setColorAt(1.0, QColor(255, 255, 255, 98))
-
-        p.setPen(QPen(rim, 1.3 if self._emphasized else 1.15))
+        # Soft pearl border
+        bd_a = 92 if self._emphasized else (68 if self._hovered else 42)
+        p.setPen(QPen(QColor(255, 248, 240, bd_a), 1.1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
         p.end()
 
 
 class MechanicalKeycap(QWidget):
-    """Machined liquid-titanium 3D physical keyboard keycap with chrome bevel & specular dish."""
+    """Soft, pillowy frosted-pearl shortcut pebble chip (friendly, never harsh industrial)."""
 
     def __init__(self, label: str, large: bool = True, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._label = label
         self._large = large
-        self._font = QFont(FONT_MONO, 11 if large else 8)
+        self._font = QFont(FONT_SANS, 10 if large else 8.5)
         self._font.setWeight(QFont.Weight.DemiBold)
         fm = QFontMetrics(self._font)
         tw = fm.horizontalAdvance(label)
-        h = 46 if large else 29
-        w = max(h + 12, tw + (32 if large else 20))
+        h = 38 if large else 27
+        w = max(h + 10, tw + (28 if large else 20))
         self.setFixedSize(w, h)
 
     def paintEvent(self, event) -> None:
@@ -365,55 +281,27 @@ class MechanicalKeycap(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         w, h = float(self.width()), float(self.height())
-        rad = 11.0 if self._large else 7.0
+        rad = h * 0.44
+        rect = QRectF(0.8, 0.8, w - 1.6, h - 1.6)
+        path = QPainterPath()
+        path.addRoundedRect(rect, rad, rad)
 
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 140))
-        p.drawRoundedRect(QRectF(1.5, 3.0, w - 3.0, h - 2.0), rad, rad)
+        bg = QLinearGradient(0, 0, 0, h)
+        bg.setColorAt(0.0, QColor(255, 248, 242, 34))
+        bg.setColorAt(1.0, QColor(255, 248, 242, 16))
+        p.fillPath(path, bg)
 
-        outer = QRectF(0.8, 0.8, w - 1.6, h - 2.6)
-        op = QPainterPath()
-        op.addRoundedRect(outer, rad, rad)
-        skirt = QLinearGradient(0, 0, w, h)
-        skirt.setColorAt(0.0, QColor(102, 107, 118))
-        skirt.setColorAt(0.45, QColor(36, 39, 46))
-        skirt.setColorAt(1.0, QColor(20, 21, 25))
-        p.fillPath(op, skirt)
-
-        skirt_rim = QLinearGradient(0, 0, w, h)
-        skirt_rim.setColorAt(0.0, QColor(255, 255, 255, 165))
-        skirt_rim.setColorAt(0.5, QColor(255, 255, 255, 50))
-        skirt_rim.setColorAt(1.0, QColor(255, 255, 255, 108))
-        p.setPen(QPen(skirt_rim, 1.1))
-        p.drawPath(op)
-
-        lip_b = 6.0 if self._large else 3.5
-        lip_s = 3.2 if self._large else 2.2
-        top_r = QRectF(lip_s, 2.2, w - lip_s * 2.0, h - lip_b - 3.2)
-        tp = QPainterPath()
-        tp.addRoundedRect(top_r, rad - 2.5, rad - 2.5)
-        top_grad = QLinearGradient(0, top_r.top(), w * 0.4, top_r.bottom())
-        top_grad.setColorAt(0.0, QColor(116, 121, 134))
-        top_grad.setColorAt(0.35, QColor(56, 60, 69))
-        top_grad.setColorAt(0.85, QColor(36, 39, 46))
-        top_grad.setColorAt(1.0, QColor(72, 76, 86))
-        p.fillPath(tp, top_grad)
-
-        rim_top = QLinearGradient(0, top_r.top(), 0, top_r.bottom())
-        rim_top.setColorAt(0.0, QColor(255, 255, 255, 185))
-        rim_top.setColorAt(0.5, QColor(255, 255, 255, 42))
-        rim_top.setColorAt(1.0, QColor(255, 255, 255, 72))
-        p.setPen(QPen(rim_top, 1.0))
-        p.drawPath(tp)
+        p.setPen(QPen(QColor(255, 248, 242, 58), 1.0))
+        p.drawPath(path)
 
         p.setFont(self._font)
-        p.setPen(QColor(255, 255, 255, 250))
-        p.drawText(top_r, Qt.AlignmentFlag.AlignCenter, self._label)
+        p.setPen(QColor(248, 243, 237, 238))
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._label)
         p.end()
 
 
 class GlassSwitch(QWidget):
-    """Liquid-chrome monochrome pill toggle switch."""
+    """Soft warm-pearl pill toggle switch."""
 
     toggled = Signal(bool)
 
@@ -482,16 +370,12 @@ class GlassSwitch(QWidget):
         track_path.addRoundedRect(tr, rad, rad)
 
         if t > 0.02:
-            chrome = QLinearGradient(0, 0, 0, h)
-            chrome.setColorAt(0.0, QColor(255, 255, 255, int(250 * t)))
-            chrome.setColorAt(0.55, QColor(214, 220, 230, int(248 * t)))
-            chrome.setColorAt(1.0, QColor(244, 246, 250, int(250 * t)))
-            p.fillPath(track_path, QColor(255, 255, 255, int((44 if self._hovered else 30) * (1.0 - t))))
-            p.fillPath(track_path, chrome)
+            p.fillPath(track_path, QColor(255, 248, 240, int((38 if self._hovered else 24) * (1.0 - t))))
+            p.fillPath(track_path, QColor(248, 241, 232, int(242 * t)))
         else:
-            p.fillPath(track_path, QColor(255, 255, 255, 44 if self._hovered else 30))
+            p.fillPath(track_path, QColor(255, 248, 240, 38 if self._hovered else 24))
 
-        p.setPen(QPen(QColor(255, 255, 255, int(82 + 125 * t)), 1.05))
+        p.setPen(QPen(QColor(255, 248, 240, int(52 + 120 * t)), 1.0))
         p.drawPath(track_path)
 
         thumb_d = h - 6.0
@@ -500,21 +384,13 @@ class GlassSwitch(QWidget):
         ty = 3.0
 
         p.setPen(Qt.PenStyle.NoPen)
-        if t > 0.5:
-            tg = QLinearGradient(tx, ty, tx, ty + thumb_d)
-            tg.setColorAt(0.0, QColor(42, 44, 52))
-            tg.setColorAt(1.0, QColor(12, 13, 16))
-        else:
-            tg = QLinearGradient(tx, ty, tx, ty + thumb_d)
-            tg.setColorAt(0.0, QColor(255, 255, 255))
-            tg.setColorAt(1.0, QColor(196, 202, 214))
-        p.setBrush(tg)
+        p.setBrush(QColor(38, 35, 44) if t > 0.5 else QColor(248, 242, 236))
         p.drawEllipse(QRectF(tx, ty, thumb_d, thumb_d))
         p.end()
 
 
 class GlassSettingRow(QWidget):
-    """Clean monochrome settings row: label on left, liquid-chrome GlassSwitch on right."""
+    """Gentle settings row: soft label on left, warm pearl GlassSwitch on right."""
 
     toggled = Signal(bool)
 
@@ -528,11 +404,11 @@ class GlassSettingRow(QWidget):
         col = QVBoxLayout()
         col.setSpacing(1)
         lbl_t = QLabel(title)
-        lbl_t.setStyleSheet(f'font-family: "{FONT_SANS}"; font-size: 9.4pt; font-weight: 500; color: #F4F5F8;')
+        lbl_t.setStyleSheet(f'font-family: "{FONT_SANS}"; font-size: 9.4pt; font-weight: 500; color: #F7F2EC;')
         col.addWidget(lbl_t)
         if subtitle:
             lbl_s = QLabel(subtitle)
-            lbl_s.setStyleSheet(f'font-family: "{FONT_SANS}"; font-size: 8.1pt; color: #8A909E;')
+            lbl_s.setStyleSheet(f'font-family: "{FONT_SANS}"; font-size: 8.1pt; color: #A69FA9;')
             lbl_s.setWordWrap(True)
             col.addWidget(lbl_s)
         lay.addLayout(col, 1)
@@ -553,7 +429,7 @@ class GlassSettingRow(QWidget):
 
 
 class GlassMicMeter(QWidget):
-    """32-segment liquid-silver hardware audio meter."""
+    """Soft rounded warm-pearl audio meter."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -567,25 +443,21 @@ class GlassMicMeter(QWidget):
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        segs = 32
-        gap = 3.5
+        segs = 28
+        gap = 4.0
         w = float(self.width())
         h = float(self.height())
-        seg_w = max(2.0, (w - (segs - 1) * gap) / segs)
+        seg_w = max(2.5, (w - (segs - 1) * gap) / segs)
         active = int(round(self._level * segs))
 
         p.setPen(Qt.PenStyle.NoPen)
         for i in range(segs):
             x = i * (seg_w + gap)
-            bar_h = h * (0.42 if i >= active else 0.92)
+            bar_h = h * (0.38 if i >= active else 0.86)
             y = (h - bar_h) / 2.0
             if i < active:
-                frac = i / max(1, segs - 1)
-                g = QLinearGradient(x, y, x, y + bar_h)
-                g.setColorAt(0.0, QColor(255, 255, 255, int(205 + 50 * frac)))
-                g.setColorAt(1.0, QColor(186, 192, 206, int(195 + 50 * frac)))
-                p.setBrush(g)
+                p.setBrush(QColor(248, 242, 234, 228))
             else:
-                p.setBrush(QColor(255, 255, 255, 32))
+                p.setBrush(QColor(255, 248, 240, 28))
             p.drawRoundedRect(QRectF(x, y, seg_w, bar_h), seg_w / 2.0, seg_w / 2.0)
         p.end()

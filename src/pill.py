@@ -54,14 +54,16 @@ class _MONITORINFO(ctypes.Structure):
 
 
 class FlowPill(QWidget):
-    """Non-focus-stealing, 60 FPS animated Wispr Flow floating pill."""
+    """Non-focus-stealing, 60 FPS animated Wispr Flow floating pill with quick Paste/Copy last."""
 
     clicked_start = Signal()
     clicked_stop = Signal()
     clicked_cancel = Signal()
+    clicked_paste_last = Signal()
+    clicked_copy_last = Signal()
     right_clicked = Signal(object)  # global QPoint
 
-    CANVAS_W = 360
+    CANVAS_W = 420
     CANVAS_H = 88
 
     def __init__(self) -> None:
@@ -93,7 +95,9 @@ class FlowPill(QWidget):
 
         # Hover / button states
         self._hovered_pill = False
-        self._hovered_btn: Optional[str] = None  # "cancel" | "stop" | None
+        self._hovered_btn: Optional[str] = None  # "cancel" | "stop" | "dictate" | "paste" | "copy" | None
+        self._has_last_transcript = False
+        self._last_snippet = ""
 
         # Smooth animated properties
         self._cur_w = 44.0
@@ -110,6 +114,9 @@ class FlowPill(QWidget):
         self._pill_rect = QRectF()
         self._cancel_rect = QRectF()
         self._stop_rect = QRectF()
+        self._idle_dictate_rect = QRectF()
+        self._idle_paste_rect = QRectF()
+        self._idle_copy_rect = QRectF()
 
         self._font_tip = QFont("Plus Jakarta Sans", 9)
         self._font_tip.setWeight(QFont.Weight.Medium)
@@ -205,6 +212,15 @@ class FlowPill(QWidget):
         self._ensure_visibility()
         self.update()
 
+    def set_last_transcript(self, text: str) -> None:
+        cleaned = " ".join((text or "").splitlines()).strip()
+        self._has_last_transcript = bool(cleaned)
+        if len(cleaned) > 30:
+            cleaned = cleaned[:29].rstrip() + "…"
+        self._last_snippet = cleaned
+        if self.isVisible():
+            self.update()
+
     def update_levels(self, bars: list[float]) -> None:
         if len(bars) == NUM_BARS:
             self._target_bars = bars
@@ -269,6 +285,8 @@ class FlowPill(QWidget):
             if self._hide_when_idle:
                 return 44.0, 10.0, 0.0
             if self._hovered_pill:
+                if self._has_last_transcript:
+                    return 146.0, 30.0, 1.0
                 return 102.0, 28.0, 1.0
             return 44.0, 10.0, 0.90
 
@@ -303,9 +321,28 @@ class FlowPill(QWidget):
             btn_y = pill_y + (self._cur_h - btn_d) / 2.0
             self._cancel_rect = QRectF(self._pill_rect.left() + 6.0, btn_y, btn_d, btn_d)
             self._stop_rect = QRectF(self._pill_rect.right() - 6.0 - btn_d, btn_y, btn_d, btn_d)
+            self._idle_dictate_rect = QRectF()
+            self._idle_paste_rect = QRectF()
+            self._idle_copy_rect = QRectF()
+        elif self._state == "idle" and self._has_last_transcript and self._cur_w > 110.0:
+            btn_d = 22.0
+            btn_y = pill_y + (self._cur_h - btn_d) / 2.0
+            self._idle_copy_rect = QRectF(self._pill_rect.right() - 5.0 - btn_d, btn_y, btn_d, btn_d)
+            self._idle_paste_rect = QRectF(self._idle_copy_rect.left() - 4.0 - btn_d, btn_y, btn_d, btn_d)
+            self._idle_dictate_rect = QRectF(
+                self._pill_rect.left() + 4.0,
+                pill_y + 2.0,
+                max(24.0, self._idle_paste_rect.left() - self._pill_rect.left() - 10.0),
+                self._cur_h - 4.0,
+            )
+            self._cancel_rect = QRectF()
+            self._stop_rect = QRectF()
         else:
             self._cancel_rect = QRectF()
             self._stop_rect = QRectF()
+            self._idle_dictate_rect = QRectF()
+            self._idle_paste_rect = QRectF()
+            self._idle_copy_rect = QRectF()
 
     # --- 60 FPS Animation Loop ---
 
@@ -385,6 +422,13 @@ class FlowPill(QWidget):
                 self._hovered_btn = "cancel"
             elif self._stop_rect.adjusted(-2, -2, 2, 2).contains(pos):
                 self._hovered_btn = "stop"
+        elif self._state == "idle" and self._has_last_transcript and self._cur_w > 110.0:
+            if self._idle_paste_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self._hovered_btn = "paste"
+            elif self._idle_copy_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self._hovered_btn = "copy"
+            elif self._idle_dictate_rect.contains(pos):
+                self._hovered_btn = "dictate"
 
         if self._hovered_pill:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -413,6 +457,13 @@ class FlowPill(QWidget):
             return
 
         if self._state == "idle":
+            if self._has_last_transcript and self._cur_w > 110.0:
+                if self._idle_paste_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                    self.clicked_paste_last.emit()
+                    return
+                if self._idle_copy_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                    self.clicked_copy_last.emit()
+                    return
             if self._pill_rect.adjusted(-8, -8, 8, 8).contains(pos):
                 self.clicked_start.emit()
         elif self._state == "hands_free":
@@ -482,27 +533,93 @@ class FlowPill(QWidget):
         p.end()
 
     def _paint_idle_hover_dots(self, p: QPainter, r: QRectF) -> None:
-        # 7 subtle quiet dots representing the dormant equalizer
+        alpha = int(170 * min(1.0, (self._cur_h - 14.0) / 14.0))
+        if alpha <= 2:
+            return
+
+        if self._has_last_transcript and self._cur_w > 110.0:
+            # Left zone: 5 quiet equalizer dots (click to dictate)
+            d_rect = self._idle_dictate_rect
+            count = 5
+            gap = 6.5
+            total_w = (count - 1) * gap
+            cx = d_rect.center().x()
+            cy = r.center().y()
+            p.setPen(Qt.PenStyle.NoPen)
+            dot_a = int(min(245, alpha * (1.35 if self._hovered_btn == "dictate" else 0.92)))
+            p.setBrush(QColor(255, 255, 255, dot_a))
+            for i in range(count):
+                p.drawEllipse(QPointF(cx - total_w / 2.0 + i * gap, cy), 1.65, 1.65)
+
+            # Subtle vertical hairline divider before recovery buttons
+            div_x = self._idle_paste_rect.left() - 5.5
+            p.setPen(QPen(QColor(255, 255, 255, int(46 * (alpha / 170.0))), 1.0))
+            p.drawLine(QPointF(div_x, r.top() + 7.0), QPointF(div_x, r.bottom() - 7.0))
+
+            # Quick Paste Last button (pastes latest message straight into focused text box!)
+            self._paint_idle_action_btn(p, self._idle_paste_rect, kind="paste", hovered=(self._hovered_btn == "paste"), fade=alpha / 170.0)
+            # Quick Copy Last button (copies latest message to clipboard!)
+            self._paint_idle_action_btn(p, self._idle_copy_rect, kind="copy", hovered=(self._hovered_btn == "copy"), fade=alpha / 170.0)
+            return
+
+        # Default (no prior transcript): 7 subtle quiet dots representing the dormant equalizer
         count = 7
         gap = 7.0
         total_w = (count - 1) * gap
         cx = r.center().x()
         cy = r.center().y()
-        alpha = int(150 * min(1.0, (self._cur_h - 14.0) / 14.0))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(255, 255, 255, alpha))
         for i in range(count):
             x = cx - total_w / 2.0 + i * gap
             p.drawEllipse(QPointF(x, cy), 1.6, 1.6)
 
+    def _paint_idle_action_btn(self, p: QPainter, br: QRectF, kind: str, hovered: bool, fade: float) -> None:
+        p.save()
+        p.setOpacity(self._cur_alpha * fade)
+        if hovered:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 38))
+            p.drawEllipse(br)
+
+        c = br.center()
+        ic_color = QColor(255, 255, 255, 245) if hovered else QColor(196, 200, 212, 205)
+        pen = QPen(ic_color, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        if kind == "paste":
+            # Crisp clipboard-with-down-arrow (Paste Last)
+            p.drawRoundedRect(QRectF(c.x() - 4.3, c.y() - 4.2, 8.6, 9.6), 1.8, 1.8)
+            p.drawLine(QPointF(c.x() - 2.0, c.y() - 5.2), QPointF(c.x() + 2.0, c.y() - 5.2))
+            p.drawLine(QPointF(c.x(), c.y() - 1.5), QPointF(c.x(), c.y() + 2.8))
+            p.drawLine(QPointF(c.x() - 2.0, c.y() + 1.0), QPointF(c.x(), c.y() + 3.0))
+            p.drawLine(QPointF(c.x() + 2.0, c.y() + 1.0), QPointF(c.x(), c.y() + 3.0))
+        else:
+            # Crisp twin squares (Copy Last)
+            p.drawRoundedRect(QRectF(c.x() - 1.5, c.y() - 1.5, 6.0, 6.2), 1.3, 1.3)
+            cp = QPainterPath()
+            cp.moveTo(c.x() + 2.0, c.y() - 1.8)
+            cp.lineTo(c.x() + 2.0, c.y() - 4.2)
+            cp.lineTo(c.x() - 4.2, c.y() - 4.2)
+            cp.lineTo(c.x() - 4.2, c.y() + 2.2)
+            cp.lineTo(c.x() - 1.8, c.y() + 2.2)
+            p.drawPath(cp)
+        p.restore()
+
     def _paint_tooltip(self, p: QPainter, r: QRectF) -> None:
         p.save()
         p.setOpacity(self._cur_alpha * self._tooltip_alpha)
         p.setFont(self._font_tip)
-        text = f"Click or hold {self._hotkey_label} to dictate"
+        if self._hovered_btn == "paste":
+            text = f'Paste last (Shift+Alt+Z) · “{self._last_snippet}”' if self._last_snippet else "Paste last (Shift+Alt+Z)"
+        elif self._hovered_btn == "copy":
+            text = f'Copy last (Shift+Alt+X) · “{self._last_snippet}”' if self._last_snippet else "Copy last (Shift+Alt+X)"
+        else:
+            text = f"Click or hold {self._hotkey_label} to dictate"
         fm = QFontMetrics(self._font_tip)
         tw = fm.horizontalAdvance(text)
-        box_w = tw + 22
+        box_w = min(self.CANVAS_W - 12, tw + 22)
         box_h = 26
         bx = (self.CANVAS_W - box_w) / 2.0
         if self._dock_edge == "top":
@@ -519,7 +636,8 @@ class FlowPill(QWidget):
         p.drawPath(tpath)
 
         p.setPen(QColor(235, 235, 240, 240))
-        p.drawText(tr, Qt.AlignmentFlag.AlignCenter, text)
+        elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(box_w - 16))
+        p.drawText(tr, Qt.AlignmentFlag.AlignCenter, elided)
         p.restore()
 
     def _paint_waveform(self, p: QPainter, center: QPointF) -> None:

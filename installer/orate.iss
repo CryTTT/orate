@@ -2,7 +2,7 @@
 ; Per-user install to {localappdata}\Orate (no UAC Admin prompt required!)
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.3.0"
 #endif
 
 [Setup]

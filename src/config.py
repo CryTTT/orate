@@ -111,9 +111,10 @@ class AppConfig:
     dock_edge: str = "bottom"          # "bottom" or "top"
     follow_active_monitor: bool = True
 
-    # Text Injection settings
+    # Text Injection & Adaptive Dictionary settings
     restore_clipboard: bool = True
     add_trailing_space: bool = False
+    auto_learn_edits: bool = True
 
     # System
     launch_at_startup: bool = False

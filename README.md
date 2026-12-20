@@ -13,7 +13,7 @@ Hold `Ctrl + Win` anywhere on Windows, speak naturally, and release to paste dir
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=flat-square)](LICENSE)
 [![100% Offline](https://img.shields.io/badge/Privacy-100%25%20Offline-10B981?style=flat-square)](#-built-for-privacy)
 
-[Download Latest Release (v1.2.0)](../../releases/latest) · [Features](#-features) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Build From Source](#-build-from-source)
+[Download Latest Release (v1.3.0)](../../releases/latest) · [Features](#-features) · [Shortcuts](#%EF%B8%8F-shortcuts) · [Build From Source](#-build-from-source)
 
 </div>
 
@@ -46,18 +46,20 @@ Most modern dictation tools stream every word you say to remote cloud servers, r
 
 ## ✨ Features
 
-- **Minimal Obsidian Floating Pill** — Always-on-top, non-focus-stealing Win32 overlay with 60 FPS live 11-bar speech-reactive waveform, click-through transparency outside the pill, 0% idle CPU sleep, and optional auto-hide when idle.
-- **Push-to-Talk & Hands-Free Mode** — Hold `Ctrl + Win` (with clean Windows Start Menu suppression) or lock into Hands-Free mode with on-pill Cancel (`×`) and Stop controls.
+- **Minimal Obsidian Floating Pill with Instant Recovery** — Always-on-top, non-focus-stealing Win32 overlay with 60 FPS live 11-bar speech-reactive waveform, click-through transparency outside the pill, 0% idle CPU sleep, and one-click **Paste Last / Copy Last** recovery icons right on the hover pill (`Shift+Alt+Z` / `Shift+Alt+X`).
+- **Interactive 3D Shima Enaga Companion & Soft Sanctuary UI** — A sweet, serene twilight-silk workspace featuring an 8-frame studio-3D Shima Enaga snow-fairy bird that reacts live to your voice, cursor, petting, poking, and app events — with transcripts tucked cleanly into a collapsible pull-up drawer.
+- **100% Local Auto-Learning Dictionary** — When you edit a pasted word in any app, Orate quietly learns your correction locally (via Windows UI Automation) and applies it automatically on future dictations (`%APPDATA%\Orate\dictionary.json`).
+- **Push-to-Talk & Hands-Free Mode** — Hold `Ctrl + Win` (with clean Windows Start Menu suppression, click-to-rebind shortcut chips) or lock into Hands-Free mode with on-pill Cancel (`×`) and Stop controls.
 - **Clipboard-Preserving Auto-Paste** — Reliably pastes Unicode text into Chrome, VS Code, Slack, Discord, terminals, and Win32 apps, then restores your previous clipboard.
 - **Auto-Mute While Dictating** — Automatically mutes system playback while you speak so your mic doesn't pick up music/videos, and restores audio the instant you release.
-- **Dashboard & Analytics** — Searchable date-grouped transcript timeline, starring, copying, words dictated, speaking WPM, time saved, and local latency metrics.
 
 <details>
-<summary><strong>More Screenshots (Models & Settings)</strong></summary>
+<summary><strong>More Screenshots (Transcript Drawer, Models & Settings)</strong></summary>
 <br/>
 <p align="center">
+  <img src="docs/screenshots/dashboard-drawer.png" alt="Orate Pull-Up Transcript Drawer" width="840" /><br/><br/>
   <img src="docs/screenshots/dashboard-models.png" alt="Orate Local Speech Models" width="840" /><br/><br/>
-  <img src="docs/screenshots/dashboard-settings.png" alt="Orate Settings" width="840" />
+  <img src="docs/screenshots/dashboard-settings.png" alt="Orate Settings & Auto-Learning Dictionary" width="840" />
 </p>
 </details>
 
@@ -82,8 +84,8 @@ Preset hotkeys (`Ctrl + Win`, `Right Alt`, `Caps Lock`, `Ctrl + Space`, `F9`) an
 
 1. Go to the **[Releases](../../releases/latest)** page.
 2. Download either:
-   - **`Orate-Setup-1.2.0.exe`** — Recommended per-user Windows installer (no Administrator/UAC prompt required; optional Desktop shortcut & Start with Windows).
-   - **`Orate-1.2.0-win64.zip`** — Portable build; extract and run `Orate.exe`.
+   - **`Orate-Setup-1.3.0.exe`** — Recommended per-user Windows installer (no Administrator/UAC prompt required; optional Desktop shortcut & Start with Windows).
+   - **`Orate-1.3.0-win64.zip`** — Portable build; extract and run `Orate.exe`.
 3. On first launch, Orate downloads the default **Parakeet TDT 0.6B v3 (INT8)** model (~650 MB) once from Hugging Face and runs 100% offline thereafter.
 
 > **Note on Windows SmartScreen**: Because Orate is a free, unsigned open-source build, Windows Defender SmartScreen may show *"Windows protected your PC"* on first run. Click **More info → Run anyway** (or verify against `SHA256SUMS.txt` / build from source below).
@@ -109,7 +111,7 @@ python main.py
 pip install pyinstaller
 pyinstaller --clean --noconfirm orate.spec
 # Optional: compile Inno Setup 6 installer
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.2.0 installer\orate.iss
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.3.0 installer\orate.iss
 ```
 
 ---

@@ -260,6 +260,7 @@ class LocalSTTEngine:
         audio: np.ndarray,
         model_id: str,
         whisper_language: str = "auto",
+        initial_prompt: str = "",
     ) -> tuple[str, float]:
         """Transcribe 16kHz float32 mono audio. Returns (text, elapsed_seconds)."""
         if audio.size < int(SAMPLE_RATE * 0.15):
@@ -294,6 +295,7 @@ class LocalSTTEngine:
                 segments, _info = self._model.transcribe(
                     trimmed,
                     language=lang,
+                    initial_prompt=initial_prompt or None,
                     beam_size=1,
                     best_of=1,
                     temperature=0.0,

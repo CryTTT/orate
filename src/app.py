@@ -16,6 +16,8 @@ from PySide6.QtWidgets import QApplication
 from .audio import AudioRecorder
 from .config import AppConfig
 from .dashboard import OrateDashboard
+from .dictionary import DictionaryStore
+from .edit_watcher import PostPasteEditWatcher
 from .history import HistoryStore
 from .hotkeys import GlobalHotkeyManager
 from .injector import get_foreground_hwnd, get_window_app_name, paste_text, set_clipboard_text
@@ -38,12 +40,15 @@ class OrateApp(QObject):
     _sig_model_status = Signal(str, bool)
     _sig_transcription_done = Signal(str, float, float, str)  # text, wait_s, speech_dur_s, app_name
     _sig_transcription_error = Signal(str)
+    _sig_learned_word = Signal(str, str)  # wrong, right
 
     def __init__(self, qt_app: QApplication, start_hidden: bool = False) -> None:
         super().__init__()
         self.qt_app = qt_app
         self.config = AppConfig.load()
         self.history = HistoryStore()
+        self.dictionary = DictionaryStore()
+        self.edit_watcher = PostPasteEditWatcher(self.dictionary, on_learned=self._on_learned_bg)
 
         # Logical state: "idle" | "ptt" | "hands_free" | "transcribing"
         self._state = "idle"
@@ -73,7 +78,7 @@ class OrateApp(QObject):
         # UI
         self.pill = FlowPill()
         self.tray = TrayController(self.config)
-        self.dashboard = OrateDashboard(self.config, self.history)
+        self.dashboard = OrateDashboard(self.config, self.history, self.dictionary)
 
         # Global Win32 dual-engine hotkey manager
         self.hotkeys = GlobalHotkeyManager(
@@ -87,15 +92,20 @@ class OrateApp(QObject):
         # Wire thread-safe bridges
         self._sig_hotkey.connect(self._handle_hotkey)
         self._sig_levels.connect(self.pill.update_levels)
+        self._sig_levels.connect(self.dashboard.update_live_levels)
         self._sig_model_status.connect(self._handle_model_status)
         self._sig_transcription_done.connect(self._handle_transcription_done)
         self._sig_transcription_error.connect(self._handle_transcription_error)
+        self._sig_learned_word.connect(self._handle_learned_word)
 
         # Wire pill interactions
         self.pill.clicked_start.connect(self.start_hands_free)
         self.pill.clicked_stop.connect(self.finish_recording)
         self.pill.clicked_cancel.connect(self.cancel_recording)
+        self.pill.clicked_paste_last.connect(self._paste_last)
+        self.pill.clicked_copy_last.connect(self._copy_last)
         self.pill.right_clicked.connect(self.tray.show_menu_at)
+        self.pill.set_last_transcript(self.config.last_transcript)
 
         # Wire tray menu
         self.tray.toggle_dictation.connect(self._toggle_hands_free)
@@ -113,7 +123,7 @@ class OrateApp(QObject):
         # Wire dashboard
         self.dashboard.config_changed.connect(self._apply_config)
         self.dashboard.request_model_select.connect(self._select_model)
-        self.dashboard.request_start_dictation.connect(self.start_hands_free)
+        self.dashboard.request_start_dictation.connect(self._toggle_hands_free)
         self.dashboard.request_capture_start.connect(self.hotkeys.start_capture)
         self.dashboard.request_capture_stop.connect(self.hotkeys.stop_capture)
 
@@ -157,6 +167,15 @@ class OrateApp(QObject):
     def _on_model_status_bg(self, message: str, busy: bool) -> None:
         self._sig_model_status.emit(message, busy)
 
+    def _on_learned_bg(self, wrong: str, right: str) -> None:
+        self._sig_learned_word.emit(wrong, right)
+
+    def _handle_learned_word(self, wrong: str, right: str) -> None:
+        self.dashboard.refresh_dictionary()
+        self.dashboard.on_word_learned(right)
+        if self._state == "idle":
+            self.pill.show_toast(f'Learned "{right}"', duration_s=1.4)
+
     def _stt_worker_loop(self) -> None:
         while self._stt_worker_running:
             try:
@@ -172,8 +191,11 @@ class OrateApp(QObject):
                 continue
 
             try:
+                prompt = self.dictionary.whisper_prompt()
                 if kind == "chunk":
-                    text, elapsed = self.stt.transcribe(audio, model_id=model_id, whisper_language=lang)
+                    text, elapsed = self.stt.transcribe(
+                        audio, model_id=model_id, whisper_language=lang, initial_prompt=prompt
+                    )
                     if sid != self._session_id:
                         self._session_parts.pop(sid, None)
                         continue
@@ -189,7 +211,9 @@ class OrateApp(QObject):
                 elif kind == "final":
                     parts = self._session_parts.pop(sid, [])
                     if audio.size >= int(16000 * 0.12):
-                        tail_text, tail_elapsed = self.stt.transcribe(audio, model_id=model_id, whisper_language=lang)
+                        tail_text, tail_elapsed = self.stt.transcribe(
+                            audio, model_id=model_id, whisper_language=lang, initial_prompt=prompt
+                        )
                         if tail_text:
                             parts.append(tail_text)
                         log.info(
@@ -201,6 +225,8 @@ class OrateApp(QObject):
                     if sid != self._session_id:
                         continue
                     full_text = stitch_transcript_parts(parts)
+                    # Apply learned local dictionary corrections (e.g. 'orange' -> 'Orate')
+                    full_text = self.dictionary.apply(full_text)
                     total_wait = time.perf_counter() - finish_t0
                     self._sig_transcription_done.emit(full_text, total_wait, total_dur_s, app_name)
             except Exception as exc:
@@ -274,6 +300,7 @@ class OrateApp(QObject):
         self._state = new_state
         self.hotkeys.set_recording_state(new_state)
         self.tray.update_state(new_state, model_ready=self.stt.is_ready)
+        self.dashboard.set_live_state(new_state)
 
     def _own_hwnds(self) -> tuple[int, ...]:
         hwnds = []
@@ -296,6 +323,9 @@ class OrateApp(QObject):
             self._target_app_name = get_window_app_name(fg)
         else:
             self._target_app_name = ""
+
+        # Stop any active post-paste edit watcher from the previous dictation
+        self.edit_watcher.cancel()
 
         self._session_id += 1
         self._session_parts.clear()
@@ -402,6 +432,7 @@ class OrateApp(QObject):
         out_text = text + (" " if self.config.add_trailing_space else "")
         self.config.last_transcript = text
         self.config.save()
+        self.pill.set_last_transcript(text)
 
         # Persist 100% locally in SQLite and refresh Dashboard live
         try:
@@ -413,6 +444,7 @@ class OrateApp(QObject):
                 app_name=app_name,
             )
             self.dashboard.refresh_history()
+            self.dashboard.on_dictation_completed(text)
         except Exception:
             log.exception("Failed saving transcript to local history")
 
@@ -428,6 +460,10 @@ class OrateApp(QObject):
             name="TextInjector",
         ).start()
 
+        # Watch briefly for user edits to auto-learn vocabulary corrections (like Wispr Flow)
+        if self.config.auto_learn_edits and target_hwnd:
+            self.edit_watcher.watch(text, target_hwnd)
+
     def _handle_transcription_error(self, error_msg: str) -> None:
         self._set_state("idle")
         self.pill.show_toast("Transcription error", duration_s=1.8)
@@ -440,7 +476,17 @@ class OrateApp(QObject):
             return
         txt = self.config.last_transcript
         restore = self.config.restore_clipboard
-        threading.Thread(target=paste_text, args=(txt, restore), daemon=True).start()
+        fg = get_foreground_hwnd()
+        own = self._own_hwnds()
+        target = fg if (fg and fg not in own) else self._target_hwnd
+
+        def _do_paste() -> None:
+            ok = paste_text(txt, restore, target_hwnd=target, own_hwnds=own)
+            if ok:
+                log.info("Re-pasted last dictation (%d chars)", len(txt))
+
+        threading.Thread(target=_do_paste, daemon=True, name="PasteLast").start()
+        self.pill.show_toast("Pasted last dictation", duration_s=1.1)
 
     def _copy_last(self) -> None:
         if not self.config.last_transcript:
@@ -505,6 +551,7 @@ class OrateApp(QObject):
     def shutdown(self) -> None:
         self._stt_worker_running = False
         self._stt_queue.put(None)
+        self.edit_watcher.cancel()
         self._ipc.close()
         self.recorder.cancel()
         self.muter.restore()

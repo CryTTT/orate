@@ -162,13 +162,15 @@ def _is_vk_physically_down(vk: int, target_set: set[int]) -> bool:
     """Check real-time hardware key state via GetAsyncKeyState, accepting left/right variants cleanly."""
     if user32.GetAsyncKeyState(vk) & 0x8000:
         return True
-    # Allow Right Ctrl / Right Win / Right Shift to match Left counterparts when Left is configured
+    # Allow Right Ctrl / Right Win / Right Shift / Right Alt to match Left counterparts
     if vk == VK_LCONTROL and VK_RCONTROL not in target_set:
         return bool(user32.GetAsyncKeyState(VK_RCONTROL) & 0x8000)
     if vk == VK_LWIN and VK_RWIN not in target_set:
         return bool(user32.GetAsyncKeyState(VK_RWIN) & 0x8000)
     if vk == VK_LSHIFT and VK_RSHIFT not in target_set:
         return bool(user32.GetAsyncKeyState(VK_RSHIFT) & 0x8000)
+    if vk == VK_LMENU and VK_RMENU not in target_set:
+        return bool(user32.GetAsyncKeyState(VK_RMENU) & 0x8000)
     return False
 
 
@@ -179,6 +181,8 @@ def _normalize_vk(vk: int, target_set: set[int]) -> int:
         return VK_LWIN
     if vk == VK_RSHIFT and VK_LSHIFT in target_set and VK_RSHIFT not in target_set:
         return VK_LSHIFT
+    if vk == VK_RMENU and VK_LMENU in target_set and VK_RMENU not in target_set:
+        return VK_LMENU
     return vk
 
 

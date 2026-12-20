@@ -19,8 +19,18 @@ from typing import Optional
 
 import numpy as np
 import sounddevice as sd
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QFontMetrics,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -42,7 +52,9 @@ from PySide6.QtWidgets import (
 )
 
 from .audio import SAMPLE_RATE, list_input_devices, resolve_device_index
+from .companion import LiquidCompanionStage
 from .config import APPDATA_DIR, HOTKEY_PRESETS, MODEL_CATALOG, WHISPER_LANGUAGES, AppConfig
+from .dictionary import DictionaryStore
 from .fonts import FONT_DISPLAY, FONT_MONO, FONT_SANS, load_bundled_fonts
 from .glass import (
     GlassCard,
@@ -131,6 +143,20 @@ def _make_icon(kind: str, color: str = "#D4D4D8", size: int = 20) -> QIcon:
         p.drawLine(QPointF(s * 0.28, s * 0.28), QPointF(s * 0.72, s * 0.72))
         p.drawLine(QPointF(s * 0.72, s * 0.28), QPointF(s * 0.28, s * 0.72))
 
+    elif kind == "chev_up":
+        path = QPainterPath()
+        path.moveTo(s * 0.24, s * 0.60)
+        path.lineTo(s * 0.50, s * 0.34)
+        path.lineTo(s * 0.76, s * 0.60)
+        p.drawPath(path)
+
+    elif kind == "chev_down":
+        path = QPainterPath()
+        path.moveTo(s * 0.24, s * 0.38)
+        path.lineTo(s * 0.50, s * 0.64)
+        path.lineTo(s * 0.76, s * 0.38)
+        p.drawPath(path)
+
     p.end()
     return QIcon(pm)
 
@@ -138,7 +164,7 @@ def _make_icon(kind: str, color: str = "#D4D4D8", size: int = 20) -> QIcon:
 MINIMAL_QSS = f"""
 QWidget {{
     font-family: "{FONT_SANS}", "Segoe UI";
-    color: #F4F4F5;
+    color: #F7F2EC;
 }}
 QWidget#scrollInner {{
     background: transparent;
@@ -147,215 +173,213 @@ QLabel {{
     background: transparent;
 }}
 QFrame#hHairline {{
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 248, 240, 0.10);
     min-height: 1px;
     max-height: 1px;
 }}
 QFrame#rowDivider {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 rgba(255, 255, 255, 0.04),
-        stop:0.15 rgba(255, 255, 255, 0.16),
-        stop:0.85 rgba(255, 255, 255, 0.16),
-        stop:1 rgba(255, 255, 255, 0.04));
+        stop:0 rgba(255, 248, 240, 0.03),
+        stop:0.15 rgba(255, 248, 240, 0.12),
+        stop:0.85 rgba(255, 248, 240, 0.12),
+        stop:1 rgba(255, 248, 240, 0.03));
     min-height: 1px;
     max-height: 1px;
 }}
 QPushButton#navText {{
     font-family: "{FONT_SANS}", "Segoe UI";
     background: transparent;
-    color: #828694;
+    color: #9E96A4;
     border: 1px solid transparent;
-    border-radius: 13px;
-    padding: 5px 15px;
+    border-radius: 14px;
+    padding: 5px 16px;
     font-size: 9.3pt;
     font-weight: 500;
 }}
 QPushButton#navText:hover {{
-    color: #F4F5F8;
-    background-color: rgba(255, 255, 255, 0.06);
+    color: #FAF5EF;
+    background-color: rgba(255, 248, 240, 0.06);
 }}
 QPushButton#navTextActive {{
     font-family: "{FONT_SANS}", "Segoe UI";
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 rgba(255, 255, 255, 0.22), stop:0.5 rgba(220, 226, 238, 0.10), stop:1 rgba(255, 255, 255, 0.14));
-    color: #FFFFFF;
-    border: 1px solid rgba(255, 255, 255, 0.34);
-    border-radius: 13px;
-    padding: 5px 15px;
+    background-color: rgba(255, 248, 240, 0.12);
+    color: #FFFDF9;
+    border: 1px solid rgba(255, 248, 240, 0.22);
+    border-radius: 14px;
+    padding: 5px 16px;
     font-size: 9.3pt;
     font-weight: 600;
 }}
 QPushButton#winCtrlBare {{
     background: transparent;
     border: none;
-    border-radius: 11px;
+    border-radius: 12px;
     min-width: 24px;
     max-width: 24px;
     min-height: 24px;
     max-height: 24px;
 }}
 QPushButton#winCtrlBare:hover {{
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 248, 240, 0.10);
 }}
 QLabel#quietMetricNum {{
     font-family: "{FONT_DISPLAY}", "{FONT_SANS}";
     font-size: 16pt;
     font-weight: 700;
-    color: #FAFAFA;
+    color: #FAF5EF;
     letter-spacing: -0.5px;
 }}
 QLabel#quietMetricMeta {{
-    font-family: "{FONT_MONO}", "Consolas";
-    font-size: 8.1pt;
-    color: #7E828E;
+    font-family: "{FONT_SANS}", "Segoe UI";
+    font-size: 8.6pt;
+    color: #9A92A0;
 }}
 QLabel#monoMicro {{
-    font-family: "{FONT_MONO}", "Consolas";
-    font-size: 7.4pt;
+    font-family: "{FONT_SANS}", "Segoe UI";
+    font-size: 8pt;
     font-weight: 600;
-    color: #A4A9B4;
-    letter-spacing: 0.9px;
+    color: #C4BCC8;
+    letter-spacing: 0.4px;
 }}
 QLineEdit#minimalSearch {{
-    background-color: rgba(255, 255, 255, 0.04);
-    color: #FAFAFA;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 10px;
-    padding: 8px 13px;
+    background-color: rgba(255, 248, 240, 0.055);
+    color: #FAF5EF;
+    border: 1px solid rgba(255, 248, 240, 0.10);
+    border-radius: 13px;
+    padding: 8px 14px;
     font-size: 9.2pt;
 }}
 QLineEdit#minimalSearch:focus {{
-    background-color: rgba(255, 255, 255, 0.075);
-    border-color: rgba(255, 255, 255, 0.28);
+    background-color: rgba(255, 248, 240, 0.09);
+    border-color: rgba(255, 248, 240, 0.26);
 }}
 QPushButton#subtleIconBtn {{
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 10px;
     min-width: 30px;
     max-width: 30px;
     min-height: 30px;
     max-height: 30px;
 }}
 QPushButton#subtleIconBtn:hover {{
-    background-color: rgba(255, 255, 255, 0.09);
-    border-color: rgba(255, 255, 255, 0.14);
+    background-color: rgba(255, 248, 240, 0.08);
+    border-color: rgba(255, 248, 240, 0.14);
 }}
 QPushButton#rowIcon {{
     background: transparent;
     border: none;
-    border-radius: 6px;
+    border-radius: 8px;
     min-width: 24px;
     max-width: 24px;
     min-height: 24px;
     max-height: 24px;
 }}
 QPushButton#rowIcon:hover {{
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 248, 240, 0.12);
 }}
 QWidget#compactRow {{
     background: transparent;
 }}
 QWidget#compactRowAlt {{
-    background-color: rgba(255, 255, 255, 0.028);
+    background-color: rgba(255, 248, 240, 0.025);
 }}
 QWidget#compactRow:hover, QWidget#compactRowAlt:hover {{
-    background-color: rgba(255, 255, 255, 0.075);
+    background-color: rgba(255, 248, 240, 0.065);
 }}
 QLabel#rowTime {{
-    font-family: "{FONT_MONO}", "Consolas";
-    font-size: 8pt;
-    color: #8D92A0;
+    font-family: "{FONT_SANS}", "Segoe UI";
+    font-size: 8.2pt;
+    color: #9E96A4;
 }}
 QLabel#rowPreview {{
     font-family: "{FONT_SANS}", "Segoe UI";
-    font-size: 9.7pt;
-    color: #F4F5F8;
+    font-size: 9.6pt;
+    color: #F7F2EC;
 }}
 QLabel#rowExpanded {{
     font-family: "{FONT_SANS}", "Segoe UI";
     font-size: 9.8pt;
-    color: #FFFFFF;
+    color: #FFFDF9;
     line-height: 1.5;
 }}
 QLabel#rowSubMeta {{
-    font-family: "{FONT_MONO}", "Consolas";
-    font-size: 7.5pt;
-    color: #848996;
+    font-family: "{FONT_SANS}", "Segoe UI";
+    font-size: 7.8pt;
+    color: #98909E;
 }}
 QPushButton#chromeAction {{
     font-family: "{FONT_SANS}", "Segoe UI";
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-        stop:0 #FFFFFF, stop:0.52 #D7DCE4, stop:1 #ECEFF4);
-    color: #09090B;
-    border: 1px solid rgba(255, 255, 255, 0.92);
-    border-radius: 10px;
-    padding: 8px 16px;
+    background-color: #F6EFE6;
+    color: #211E26;
+    border: 1px solid rgba(255, 250, 244, 0.90);
+    border-radius: 13px;
+    padding: 8px 18px;
     font-size: 9pt;
-    font-weight: 700;
+    font-weight: 600;
 }}
 QPushButton#chromeAction:hover {{
-    background: #FFFFFF;
+    background-color: #FFFDF9;
 }}
 QPushButton#chromeAction:disabled {{
-    background: transparent;
-    color: #6E717C;
-    border: 1px solid rgba(255, 255, 255, 0.10);
+    background: rgba(255, 248, 240, 0.05);
+    color: #8D8594;
+    border: 1px solid rgba(255, 248, 240, 0.10);
 }}
 QPushButton#textLink {{
-    font-family: "{FONT_MONO}", "Consolas";
+    font-family: "{FONT_SANS}", "Segoe UI";
     background: transparent;
-    color: #9CA1AE;
+    color: #B4ACB8;
     border: none;
-    padding: 4px 6px;
-    font-size: 8pt;
+    padding: 4px 8px;
+    font-size: 8.4pt;
     font-weight: 500;
 }}
 QPushButton#textLink:hover {{
-    color: #FFFFFF;
+    color: #FFFDF9;
 }}
 QComboBox {{
-    background-color: rgba(255, 255, 255, 0.055);
-    color: #FAFAFA;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 9px;
+    background-color: rgba(255, 248, 240, 0.06);
+    color: #FAF5EF;
+    border: 1px solid rgba(255, 248, 240, 0.12);
+    border-radius: 11px;
     padding: 7px 12px;
     min-height: 20px;
 }}
 QComboBox:hover {{
-    background-color: rgba(255, 255, 255, 0.095);
-    border-color: rgba(255, 255, 255, 0.25);
+    background-color: rgba(255, 248, 240, 0.10);
+    border-color: rgba(255, 248, 240, 0.24);
 }}
 QComboBox::drop-down {{
     border: none;
     width: 24px;
 }}
 QComboBox QAbstractItemView {{
-    background-color: #141518;
-    color: #F4F4F5;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    selection-background-color: rgba(255, 255, 255, 0.13);
+    background-color: #25222B;
+    color: #F7F2EC;
+    border: 1px solid rgba(255, 248, 240, 0.16);
+    selection-background-color: rgba(255, 248, 240, 0.14);
     outline: 0;
 }}
 QMenu {{
-    background-color: #15161A;
-    color: #F4F4F5;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 10px;
-    padding: 5px;
+    background-color: #26232C;
+    color: #F7F2EC;
+    border: 1px solid rgba(255, 248, 240, 0.14);
+    border-radius: 14px;
+    padding: 6px;
     font-family: "{FONT_SANS}", "Segoe UI";
     font-size: 9pt;
 }}
 QMenu::item {{
     padding: 6px 18px 6px 12px;
-    border-radius: 6px;
+    border-radius: 8px;
 }}
 QMenu::item:selected {{
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(255, 248, 240, 0.12);
 }}
 QMenu::separator {{
     height: 1px;
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 248, 240, 0.08);
     margin: 4px 6px;
 }}
 QScrollArea {{
@@ -368,12 +392,12 @@ QScrollBar:vertical {{
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
-    background: rgba(255, 255, 255, 0.15);
+    background: rgba(255, 248, 240, 0.16);
     border-radius: 2px;
     min-height: 28px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: rgba(255, 255, 255, 0.30);
+    background: rgba(255, 248, 240, 0.30);
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0px;
@@ -610,6 +634,285 @@ class CompactTranscriptRow(QWidget):
         QTimer.singleShot(1000, lambda: self.btn_copy.setIcon(_make_icon("copy", "#C4C8D2", 14)))
 
 
+class TranscriptDrawer(QWidget):
+    """Collapsible smoked-crystal pull-up Transcript Drawer docked at the bottom of the Stage.
+
+    Supports both click-to-toggle and smooth vertical drag on the machined chrome handle bar.
+    """
+
+    toggle_requested = Signal()
+    drag_delta = Signal(int)
+    drag_finished = Signal()
+
+    COLLAPSED_HEIGHT = 54
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._expanded = False
+        self._dragging = False
+        self._drag_moved = False
+        self._drag_last_gy = 0
+        self._preview_full = ""
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(2, 2, 2, 2)
+        root.setSpacing(0)
+
+        # Machined pull-up handle bar (always visible)
+        self._handle = QWidget()
+        self._handle.setFixedHeight(self.COLLAPSED_HEIGHT - 4)
+        self._handle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._handle.setMouseTracking(True)
+        self._handle.installEventFilter(self)
+
+        hl = QVBoxLayout(self._handle)
+        hl.setContentsMargins(20, 7, 16, 6)
+        hl.setSpacing(5)
+
+        # Centered soft pearl grab pill
+        pill_row = QHBoxLayout()
+        pill_row.setContentsMargins(0, 0, 0, 0)
+        pill_row.addStretch(1)
+        pill = QFrame()
+        pill.setFixedSize(38, 4)
+        pill.setStyleSheet(
+            "background-color: rgba(255, 248, 240, 0.28); border-radius: 2px;"
+        )
+        pill_row.addWidget(pill)
+        pill_row.addStretch(1)
+        hl.addLayout(pill_row)
+
+        # Compact friendly title + count + faint latest preview + chevron
+        info = QHBoxLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(10)
+
+        self._lbl_title = QLabel("Transcripts")
+        self._lbl_title.setStyleSheet(
+            f'font-family: "{FONT_SANS}"; font-size: 9pt; font-weight: 600; color: #EFE8DF;'
+        )
+        info.addWidget(self._lbl_title)
+
+        self._lbl_count = QLabel("0")
+        self._lbl_count.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._lbl_count.setStyleSheet(
+            f'font-family: "{FONT_SANS}"; font-size: 7.8pt; font-weight: 600; color: #C2B8C4; '
+            "background: rgba(255,248,240,0.09); border-radius: 10px; padding: 2px 9px;"
+        )
+        info.addWidget(self._lbl_count)
+
+        self._lbl_preview = QLabel("")
+        self._lbl_preview.setStyleSheet(f'font-family: "{FONT_SANS}"; font-size: 8.7pt; color: #A69EA8;')
+        self._lbl_preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        info.addWidget(self._lbl_preview, 1)
+
+        self._chev = QLabel()
+        self._chev.setFixedSize(16, 16)
+        self._chev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._chev.setPixmap(_make_icon("chev_up", "#B6BCCB", 14).pixmap(14, 14))
+        info.addWidget(self._chev)
+
+        hl.addLayout(info)
+        root.addWidget(self._handle)
+
+        # Expandable body (search + overflow + scrollable transcripts)
+        self.body = QWidget()
+        self.body.setVisible(False)
+        bl = QVBoxLayout(self.body)
+        bl.setContentsMargins(16, 4, 16, 10)
+        bl.setSpacing(10)
+
+        self._body_lay = bl
+        root.addWidget(self.body, 1)
+
+    def body_layout(self) -> QVBoxLayout:
+        return self._body_lay
+
+    def set_summary(self, count: int, latest_text: str) -> None:
+        self._lbl_count.setText(str(count))
+        self._preview_full = " ".join(latest_text.splitlines()).strip() if latest_text else ""
+        self._update_preview_elide()
+
+    def set_expanded_visual(self, expanded: bool, show_body: bool) -> None:
+        self._expanded = expanded
+        self._chev.setPixmap(_make_icon("chev_down" if expanded else "chev_up", "#D4D8E4", 14).pixmap(14, 14))
+        self.body.setVisible(show_body)
+        if expanded:
+            self._lbl_preview.setText("")
+        else:
+            self._update_preview_elide()
+
+    def _update_preview_elide(self) -> None:
+        if not self._preview_full:
+            self._lbl_preview.setText("Pull up to browse history")
+            return
+        avail = max(120, self._lbl_preview.width() - 8)
+        fm = QFontMetrics(self._lbl_preview.font())
+        self._lbl_preview.setText(fm.elidedText(self._preview_full, Qt.TextElideMode.ElideRight, avail))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if not self._expanded:
+            self._update_preview_elide()
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self._handle:
+            et = event.type()
+            if et == event.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self._dragging = True
+                self._drag_moved = False
+                self._drag_last_gy = int(event.globalPosition().y())
+                return True
+            if et == event.Type.MouseMove and self._dragging:
+                gy = int(event.globalPosition().y())
+                dy = self._drag_last_gy - gy  # positive = dragging upward
+                if abs(dy) >= 2:
+                    self._drag_moved = True
+                    self._drag_last_gy = gy
+                    self.drag_delta.emit(dy)
+                return True
+            if et == event.Type.MouseButtonRelease and self._dragging:
+                self._dragging = False
+                if self._drag_moved:
+                    self.drag_finished.emit()
+                else:
+                    self.toggle_requested.emit()
+                return True
+        return super().eventFilter(obj, event)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+        rect = QRectF(0.8, 0.8, w - 1.6, h - 1.6)
+        r = 22.0
+
+        path = QPainterPath()
+        path.addRoundedRect(rect, r, r)
+        p.save()
+        p.setClipPath(path)
+
+        # Soft warm frosted twilight-silk drawer
+        bg = QLinearGradient(0, 0, 0, h)
+        if self._expanded:
+            bg.setColorAt(0.0, QColor(54, 50, 62, 246))
+            bg.setColorAt(0.20, QColor(42, 39, 48, 248))
+            bg.setColorAt(1.0, QColor(34, 31, 39, 250))
+        else:
+            bg.setColorAt(0.0, QColor(58, 53, 66, 226))
+            bg.setColorAt(1.0, QColor(44, 40, 50, 232))
+        p.fillPath(path, bg)
+
+        # Gentle warm ivory mist highlight at top rim
+        meniscus = QLinearGradient(0, 0, 0, min(54.0, h * 0.45))
+        meniscus.setColorAt(0.0, QColor(255, 248, 240, 28))
+        meniscus.setColorAt(1.0, QColor(255, 248, 240, 0))
+        p.fillRect(QRectF(rect.left(), rect.top(), rect.width(), min(54.0, h * 0.45)), meniscus)
+        p.restore()
+
+        # Whisper-soft frosted pearl rim
+        p.setPen(QPen(QColor(255, 248, 240, 64), 1.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+        p.end()
+
+
+class VoiceStagePage(QWidget):
+    """Main Voice Stage housing the living Liquid-Metal Companion + collapsible Transcript Drawer."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        self._drawer_expanded = False
+        self._drawer_h = TranscriptDrawer.COLLAPSED_HEIGHT
+
+        # Background stage layer (leaves space at bottom for the minimized drawer dock)
+        self._stage_host = QWidget(self)
+        self._stage_host.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.stage_layout = QVBoxLayout(self._stage_host)
+        self.stage_layout.setContentsMargins(28, 4, 28, TranscriptDrawer.COLLAPSED_HEIGHT + 16)
+        self.stage_layout.setSpacing(6)
+
+        # Overlay collapsible Transcript Drawer anchored cleanly to the bottom
+        self.drawer = TranscriptDrawer(self)
+        self.drawer.toggle_requested.connect(self.toggle_drawer)
+        self.drawer.drag_delta.connect(self._on_drawer_drag)
+        self.drawer.drag_finished.connect(self._on_drawer_drag_finished)
+        self.drawer.raise_()
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(280)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutQuint)
+        self._anim.valueChanged.connect(self._apply_drawer_height)
+
+        self._companion_ref: Optional[LiquidCompanionStage] = None
+
+    def bind_companion(self, companion: LiquidCompanionStage) -> None:
+        self._companion_ref = companion
+
+    def _max_drawer_h(self) -> int:
+        return max(260, int(self.height() * 0.72))
+
+    def set_drawer_expanded(self, expanded: bool, animate: bool = True) -> None:
+        self._drawer_expanded = expanded
+        target = self._max_drawer_h() if expanded else TranscriptDrawer.COLLAPSED_HEIGHT
+        self._anim.stop()
+        if animate and self.height() > 0:
+            self._anim.setStartValue(self._drawer_h)
+            self._anim.setEndValue(target)
+            self._anim.start()
+        else:
+            self._apply_drawer_height(target)
+
+    def toggle_drawer(self) -> None:
+        self.set_drawer_expanded(not self._drawer_expanded, animate=True)
+
+    def is_drawer_expanded(self) -> bool:
+        return self._drawer_expanded
+
+    def _on_drawer_drag(self, dy: int) -> None:
+        self._anim.stop()
+        new_h = max(TranscriptDrawer.COLLAPSED_HEIGHT, min(self._max_drawer_h(), self._drawer_h + dy))
+        self._apply_drawer_height(new_h)
+
+    def _on_drawer_drag_finished(self) -> None:
+        mid = TranscriptDrawer.COLLAPSED_HEIGHT + (self._max_drawer_h() - TranscriptDrawer.COLLAPSED_HEIGHT) * 0.34
+        self.set_drawer_expanded(self._drawer_h >= mid, animate=True)
+
+    def _apply_drawer_height(self, val) -> None:
+        h = int(val)
+        self._drawer_h = max(TranscriptDrawer.COLLAPSED_HEIGHT, h)
+        self._layout_children()
+
+        max_h = self._max_drawer_h()
+        span = max(1, max_h - TranscriptDrawer.COLLAPSED_HEIGHT)
+        ratio = max(0.0, min(1.0, (self._drawer_h - TranscriptDrawer.COLLAPSED_HEIGHT) / span))
+        self.drawer.set_expanded_visual(ratio > 0.25, show_body=(self._drawer_h > TranscriptDrawer.COLLAPSED_HEIGHT + 24))
+        if self._companion_ref is not None:
+            self._companion_ref.set_drawer_ratio(ratio)
+
+    def _layout_children(self) -> None:
+        w = self.width()
+        h = self.height()
+        if w <= 0 or h <= 0:
+            return
+        self._stage_host.setGeometry(0, 0, w, h)
+        dh = min(self._drawer_h, max(TranscriptDrawer.COLLAPSED_HEIGHT, h - 18))
+        margin_x = 28
+        margin_b = 6
+        self.drawer.setGeometry(margin_x, h - dh - margin_b, max(100, w - margin_x * 2), dh)
+        self.drawer.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._drawer_expanded and self._anim.state() != QVariantAnimation.State.Running:
+            self._drawer_h = self._max_drawer_h()
+        self._layout_children()
+
+
 class OrateDashboard(QMainWindow):
     """Serene, button-minimal Liquid Metal & Smoked Crystal Glass Dashboard."""
 
@@ -619,18 +922,29 @@ class OrateDashboard(QMainWindow):
     request_capture_start = Signal()
     request_capture_stop = Signal()
 
-    def __init__(self, config: AppConfig, history: HistoryStore) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        history: HistoryStore,
+        dictionary: Optional[DictionaryStore] = None,
+    ) -> None:
         super().__init__()
         load_bundled_fonts(QApplication.instance())
 
         self._config = config
         self._history = history
+        self._dictionary = dictionary if dictionary is not None else DictionaryStore()
         self._starred_only = False
         self._capturing = False
         self._model_busy = False
         self._drag_offset: Optional[QPoint] = None
         self._meter_stream: Optional[sd.InputStream] = None
         self._latest_rms = 0.0
+        self._live_state = "idle"
+        self._latest_quote_text = ""
+        self._ambient_ear_enabled = False
+        self._ambient_stream: Optional[sd.InputStream] = None
+        self._ambient_bars: list[float] = [0.0] * 11
 
         self.setWindowTitle("Orate")
         app_icon = QApplication.windowIcon()
@@ -662,8 +976,8 @@ class OrateDashboard(QMainWindow):
         # Whisper-quiet bottom resize corner
         foot = QHBoxLayout()
         foot.setContentsMargins(28, 0, 10, 8)
-        lbl_priv = QLabel("100% on-device · zero cloud")
-        lbl_priv.setStyleSheet(f'font-family: "{FONT_MONO}"; font-size: 7.1pt; color: #52555F;')
+        lbl_priv = QLabel("Private & local on your PC")
+        lbl_priv.setStyleSheet(f'font-family: "{FONT_SANS}"; font-size: 7.8pt; color: #7C7484;')
         foot.addWidget(lbl_priv)
         foot.addStretch(1)
         grip = QSizeGrip(self)
@@ -676,9 +990,22 @@ class OrateDashboard(QMainWindow):
         self._meter_timer.setInterval(38)
         self._meter_timer.timeout.connect(self._tick_meter)
 
+        self._ambient_timer = QTimer(self)
+        self._ambient_timer.setInterval(33)
+        self._ambient_timer.timeout.connect(self._tick_ambient_ear)
+
         self._switch_tab(0)
         self.sync_from_config()
         self.refresh_history()
+        self.refresh_dictionary()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and hasattr(self, "_voice_stage"):
+            if self._voice_stage.is_drawer_expanded():
+                self._voice_stage.set_drawer_expanded(False, animate=True)
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     # ------------------------------------------------------------------
     # Frameless Dragging
@@ -728,7 +1055,7 @@ class OrateDashboard(QMainWindow):
         nav_row = QHBoxLayout()
         nav_row.setSpacing(10)
         self._nav_btns: list[QPushButton] = []
-        for idx, title in enumerate(("History", "Models", "Settings")):
+        for idx, title in enumerate(("Voice", "Models", "Settings")):
             b = QPushButton(title)
             b.setObjectName("navText")
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -761,25 +1088,27 @@ class OrateDashboard(QMainWindow):
         return bar
 
     # ------------------------------------------------------------------
-    # Page 0: History (Radically Calm — Zero Button Clutter!)
+    # Page 0: Living Voice Stage + Collapsible Pull-Up Transcript Drawer
     # ------------------------------------------------------------------
 
     def _build_history_page(self) -> QWidget:
-        page = QWidget()
-        outer = QVBoxLayout(page)
-        outer.setContentsMargins(28, 6, 28, 10)
-        outer.setSpacing(14)
+        stage = VoiceStagePage()
+        self._voice_stage = stage
+        outer = stage.stage_layout
 
-        # Quiet single-line status + inline clickable hotkey keycaps
+        # Quiet gentle word whisper + soft frosted hotkey chip (zero benchmark telemetry!)
         hdr = QHBoxLayout()
-        hdr.setSpacing(12)
+        hdr.setSpacing(10)
 
-        self.lbl_words = QLabel("0 words")
-        self.lbl_words.setObjectName("quietMetricNum")
-        hdr.addWidget(self.lbl_words)
+        self.lbl_words = QLabel("Ready to listen")
+        self.lbl_words.setStyleSheet(
+            f'font-family: "{FONT_SANS}"; font-size: 9pt; font-weight: 500; color: #B8AFB9;'
+        )
+        hdr.addWidget(self.lbl_words, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.lbl_meta = QLabel("·  — WPM  ·  local")
+        self.lbl_meta = QLabel("")
         self.lbl_meta.setObjectName("quietMetricMeta")
+        self.lbl_meta.setVisible(False)
         hdr.addWidget(self.lbl_meta, 0, Qt.AlignmentFlag.AlignVCenter)
 
         hdr.addStretch(1)
@@ -790,7 +1119,28 @@ class OrateDashboard(QMainWindow):
         hdr.addWidget(self.inline_hotkey, 0, Qt.AlignmentFlag.AlignVCenter)
         outer.addLayout(hdr)
 
-        # Single quiet search line + ONE subtle '···' overflow menu (replaces 4 noisy pills!)
+        # Centerpiece: Living, Interactive 60fps Liquid-Metal Companion Avatar
+        self.companion = LiquidCompanionStage()
+        self.companion.clicked_dictate.connect(self.request_start_dictation.emit)
+        self.companion.toggled_ambient_ear.connect(self._set_ambient_ear)
+        stage.bind_companion(self.companion)
+        outer.addWidget(self.companion, 1)
+
+        # Whisper-quiet live quote / state line directly beneath the companion
+        self.btn_whisper = QPushButton("Double-click companion or hold Ctrl + Win to speak")
+        self.btn_whisper.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_whisper.setFlat(True)
+        self.btn_whisper.setStyleSheet(
+            f'QPushButton {{ font-family: "{FONT_SANS}"; font-size: 9.4pt; color: #A6ACB8; '
+            "background: transparent; border: none; padding: 4px 18px; }}"
+            "QPushButton:hover { color: #FFFFFF; }"
+        )
+        self.btn_whisper.clicked.connect(self._on_whisper_clicked)
+        outer.addWidget(self.btn_whisper, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        # Inside the collapsible bottom Transcript Drawer: search + overflow + transcript rows
+        d_lay = stage.drawer.body_layout()
+
         s_row = QHBoxLayout()
         s_row.setSpacing(6)
 
@@ -798,7 +1148,7 @@ class OrateDashboard(QMainWindow):
         self.txt_search.setObjectName("minimalSearch")
         self.txt_search.setPlaceholderText("Search transcripts…")
         self.txt_search.setClearButtonEnabled(True)
-        self.txt_search.textChanged.connect(self.refresh_history)
+        self.txt_search.textChanged.connect(self._on_search_changed)
         s_row.addWidget(self.txt_search, 1)
 
         self.btn_more = QPushButton()
@@ -809,13 +1159,11 @@ class OrateDashboard(QMainWindow):
         self.btn_more.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_more.clicked.connect(self._open_history_menu)
         s_row.addWidget(self.btn_more)
-        outer.addLayout(s_row)
+        d_lay.addLayout(s_row)
 
-        # Single distinctly elevated smoked-silver Liquid Glass chamber holding collapsible rows
-        sheet = GlassCard(radius=18.0, elevated_surface=True)
-        s_lay = QVBoxLayout(sheet)
-        s_lay.setContentsMargins(1, 3, 1, 3)
-        s_lay.setSpacing(0)
+        div = QFrame()
+        div.setObjectName("rowDivider")
+        d_lay.addWidget(div)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -825,10 +1173,59 @@ class OrateDashboard(QMainWindow):
         self._feed_lay.setContentsMargins(0, 2, 0, 10)
         self._feed_lay.setSpacing(0)
         scroll.setWidget(self._feed_container)
-        s_lay.addWidget(scroll)
+        d_lay.addWidget(scroll, 1)
 
-        outer.addWidget(sheet, 1)
-        return page
+        return stage
+
+    def _on_whisper_clicked(self) -> None:
+        self.request_start_dictation.emit()
+
+    def _update_whisper_quote(self) -> None:
+        if not hasattr(self, "btn_whisper"):
+            return
+        if self._live_state in ("ptt", "hands_free"):
+            self.btn_whisper.setText("Listening…  click to finish")
+            self.btn_whisper.setToolTip("Click to stop recording")
+            return
+        if self._live_state == "transcribing":
+            self.btn_whisper.setText("Transcribing locally…")
+            self.btn_whisper.setToolTip("")
+            return
+        self.btn_whisper.setText(f"Hold {self._config.ptt_label} anywhere  ·  poke, pet, or double-click")
+        self.btn_whisper.setToolTip("Click to start hands-free dictation · Right-click bird to ruffle feathers")
+
+    def _on_search_changed(self, _text: str) -> None:
+        self.refresh_history()
+        if hasattr(self, "companion") and self.isVisible():
+            self.companion.react_to_event("search")
+
+    def set_transcript_drawer_expanded(self, expanded: bool, animate: bool = True) -> None:
+        if hasattr(self, "_voice_stage"):
+            self._voice_stage.set_drawer_expanded(expanded, animate=animate)
+
+    def set_live_state(self, state: str) -> None:
+        self._live_state = state
+        if state != "idle":
+            self._stop_ambient_ear()
+        elif self._ambient_ear_enabled and self.isVisible() and self._stack.currentIndex() == 0:
+            self._start_ambient_ear()
+        if hasattr(self, "companion"):
+            self.companion.set_live_state(state)
+        self._update_whisper_quote()
+
+    def update_live_levels(self, bars: list[float]) -> None:
+        if hasattr(self, "companion") and self.isVisible():
+            self.companion.update_live_levels(bars)
+
+    def on_dictation_completed(self, text: str) -> None:
+        self._latest_quote_text = text.strip()
+        self._update_whisper_quote()
+        if hasattr(self, "companion"):
+            self.companion.trigger_happy()
+
+    def on_word_learned(self, word: str) -> None:
+        if hasattr(self, "companion"):
+            self.companion.trigger_learned(word)
 
     def _open_history_menu(self) -> None:
         menu = QMenu(self)
@@ -1028,6 +1425,39 @@ class OrateDashboard(QMainWindow):
         mic_lay.addWidget(self.mic_meter)
         left.addWidget(mic_card)
 
+        # Compact Adaptive Dictionary card (press Enter to add 'wrong -> right' or custom word)
+        dict_card = GlassCard(radius=18.0)
+        d_lay = QVBoxLayout(dict_card)
+        d_lay.setContentsMargins(20, 15, 20, 14)
+        d_lay.setSpacing(8)
+
+        d_hdr = QHBoxLayout()
+        lbl_d = QLabel("DICTIONARY")
+        lbl_d.setObjectName("monoMicro")
+        d_hdr.addWidget(lbl_d, 1)
+        self._lbl_dict_cnt = QLabel("0 entries")
+        self._lbl_dict_cnt.setStyleSheet(f'font-family: "{FONT_MONO}"; font-size: 7.3pt; color: #7C808C;')
+        d_hdr.addWidget(self._lbl_dict_cnt)
+        d_lay.addLayout(d_hdr)
+
+        self.txt_dict_add = QLineEdit()
+        self.txt_dict_add.setObjectName("minimalSearch")
+        self.txt_dict_add.setPlaceholderText("Add word or 'orange -> Orate' (Enter)")
+        self.txt_dict_add.returnPressed.connect(self._on_add_dictionary_entry)
+        d_lay.addWidget(self.txt_dict_add)
+
+        dict_scroll = QScrollArea()
+        dict_scroll.setWidgetResizable(True)
+        dict_scroll.setMaximumHeight(112)
+        self._dict_container = QWidget()
+        self._dict_container.setObjectName("scrollInner")
+        self._dict_lay = QVBoxLayout(self._dict_container)
+        self._dict_lay.setContentsMargins(0, 0, 2, 0)
+        self._dict_lay.setSpacing(2)
+        dict_scroll.setWidget(self._dict_container)
+        d_lay.addWidget(dict_scroll)
+        left.addWidget(dict_card, 1)
+
         # Quiet data links row (no chunky buttons!)
         data_row = QHBoxLayout()
         data_row.setContentsMargins(4, 2, 4, 0)
@@ -1044,7 +1474,6 @@ class OrateDashboard(QMainWindow):
             data_row.addWidget(lnk)
         data_row.addStretch(1)
         left.addLayout(data_row)
-        left.addStretch(1)
 
         # Right column: Calm Toggle List
         beh_card = GlassCard(radius=18.0)
@@ -1061,6 +1490,7 @@ class OrateDashboard(QMainWindow):
         self.chk_sounds = GlassSettingRow("Acoustic chimes")
         self.chk_clipboard = GlassSettingRow("Restore clipboard after paste")
         self.chk_trailing_space = GlassSettingRow("Add trailing space")
+        self.chk_auto_learn = GlassSettingRow("Auto-learn from edits")
         self.chk_startup = GlassSettingRow("Start with Windows")
 
         rows = (
@@ -1069,6 +1499,7 @@ class OrateDashboard(QMainWindow):
             self.chk_sounds,
             self.chk_clipboard,
             self.chk_trailing_space,
+            self.chk_auto_learn,
             self.chk_startup,
         )
         for idx, row in enumerate(rows):
@@ -1113,10 +1544,19 @@ class OrateDashboard(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
+        if index == 0:
+            if self.isVisible() and hasattr(self, "companion"):
+                self.companion.react_to_event("greet")
+            if self._ambient_ear_enabled and self.isVisible() and self._live_state == "idle":
+                self._start_ambient_ear()
+        else:
+            self._stop_ambient_ear()
+
         if index == 1:
             self._rebuild_model_cards()
         if index == 2:
             self._populate_mics()
+            self.refresh_dictionary()
             if self.isVisible():
                 self._restart_mic_meter()
                 self._meter_timer.start()
@@ -1146,6 +1586,7 @@ class OrateDashboard(QMainWindow):
             self.chk_sounds,
             self.chk_clipboard,
             self.chk_trailing_space,
+            self.chk_auto_learn,
             self.chk_startup,
             self.cmb_dock,
         )
@@ -1161,12 +1602,21 @@ class OrateDashboard(QMainWindow):
             self.chk_sounds.setChecked(self._config.enable_sounds)
             self.chk_clipboard.setChecked(self._config.restore_clipboard)
             self.chk_trailing_space.setChecked(self._config.add_trailing_space)
+            self.chk_auto_learn.setChecked(self._config.auto_learn_edits)
             self.chk_startup.setChecked(is_startup_enabled())
             didx = self.cmb_dock.findData(self._config.dock_edge)
             if didx >= 0:
                 self.cmb_dock.setCurrentIndex(didx)
             self._refresh_hotkey_ui()
             self._rebuild_model_cards()
+            if hasattr(self, "companion"):
+                tag_map = {
+                    "parakeet-tdt-0.6b-v3": "PARAKEET v3",
+                    "whisper-large-v3-turbo": "WHISPER TURBO",
+                    "whisper-small": "WHISPER SMALL",
+                }
+                self.companion.set_model_tag(tag_map.get(self._config.model_id, "LOCAL STT"))
+            self._update_whisper_quote()
         finally:
             for w in widgets:
                 w.blockSignals(False)
@@ -1177,15 +1627,12 @@ class OrateDashboard(QMainWindow):
 
     def refresh_history(self) -> None:
         st = self._history.get_stats()
-        self.lbl_words.setText(f"{st.total_words:,} words")
-        bits = []
-        if st.avg_wpm > 0:
-            bits.append(f"{st.avg_wpm} WPM")
-        if st.avg_latency_ms > 0:
-            bits.append(f"{st.avg_latency_ms} ms")
-        if self._starred_only:
-            bits.append("starred")
-        self.lbl_meta.setText(("·  " + "  ·  ".join(bits)) if bits else "·  ready")
+        if st.total_words > 0:
+            self.lbl_words.setText(f"{st.total_words:,} words spoken")
+        else:
+            self.lbl_words.setText("Ready to listen")
+        self.lbl_meta.setText("starred" if self._starred_only else "")
+        self.lbl_meta.setVisible(self._starred_only)
 
         while self._feed_lay.count():
             item = self._feed_lay.takeAt(0)
@@ -1196,6 +1643,14 @@ class OrateDashboard(QMainWindow):
 
         query = self.txt_search.text() if hasattr(self, "txt_search") else ""
         entries = self._history.list_entries(query=query, starred_only=self._starred_only, limit=200)
+
+        # Keep collapsed drawer summary & stage whisper quote synced with latest transcript
+        all_latest = entries if (not query and not self._starred_only) else self._history.list_entries(limit=1)
+        latest_txt = all_latest[0].text if all_latest else ""
+        self._latest_quote_text = latest_txt
+        if hasattr(self, "_voice_stage"):
+            self._voice_stage.drawer.set_summary(st.total_dictations, latest_txt)
+        self._update_whisper_quote()
 
         if not entries:
             box = QWidget()
@@ -1258,6 +1713,7 @@ class OrateDashboard(QMainWindow):
                 self._feed_lay.addWidget(sep)
 
             row = CompactTranscriptRow(entry, alt=(row_in_group % 2 == 1))
+            row.copied.connect(lambda _t: self.companion.react_to_event("copy") if hasattr(self, "companion") else None)
             row.starred_toggled.connect(self._on_toggle_star)
             row.deleted.connect(self._on_delete_entry)
             self._feed_lay.addWidget(row)
@@ -1272,10 +1728,14 @@ class OrateDashboard(QMainWindow):
     def _on_toggle_star(self, entry_id: int) -> None:
         self._history.toggle_star(entry_id)
         self.refresh_history()
+        if hasattr(self, "companion"):
+            self.companion.react_to_event("star")
 
     def _on_delete_entry(self, entry_id: int) -> None:
         self._history.delete(entry_id)
         self.refresh_history()
+        if hasattr(self, "companion"):
+            self.companion.react_to_event("delete")
 
     def _clear_history(self) -> None:
         ans = QMessageBox.question(
@@ -1308,6 +1768,92 @@ class OrateDashboard(QMainWindow):
         APPDATA_DIR.mkdir(parents=True, exist_ok=True)
         os.startfile(str(APPDATA_DIR))
 
+    def _on_add_dictionary_entry(self) -> None:
+        raw = self.txt_dict_add.text().strip()
+        if not raw:
+            return
+        if "->" in raw:
+            left, right = raw.split("->", 1)
+            self._dictionary.add_rule(left.strip(), right.strip(), source="manual")
+        elif "→" in raw:
+            left, right = raw.split("→", 1)
+            self._dictionary.add_rule(left.strip(), right.strip(), source="manual")
+        else:
+            self._dictionary.add_word(raw)
+        self.txt_dict_add.clear()
+        self.refresh_dictionary()
+
+    def refresh_dictionary(self) -> None:
+        if not hasattr(self, "_dict_lay"):
+            return
+        while self._dict_lay.count():
+            item = self._dict_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+        rules = self._dictionary.list_rules()
+        rule_targets = {r.right.lower() for r in rules}
+        standalone = [w for w in self._dictionary.list_words() if w.lower() not in rule_targets]
+        total = len(rules) + len(standalone)
+        self._lbl_dict_cnt.setText(f"{total} {'entry' if total == 1 else 'entries'}")
+
+        if total == 0:
+            lbl = QLabel("Edits you make after pasting appear here automatically.")
+            lbl.setStyleSheet("font-size: 8.1pt; color: #6E727E; padding: 4px 2px;")
+            lbl.setWordWrap(True)
+            self._dict_lay.addWidget(lbl)
+            return
+
+        for r in rules[:30]:
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(4, 3, 2, 3)
+            rl.setSpacing(6)
+            tag = "auto" if r.source == "auto" else "manual"
+            lbl = QLabel(f"{r.wrong}  →  {r.right}")
+            lbl.setStyleSheet(f'font-family: "{FONT_MONO}"; font-size: 8pt; color: #E4E7EE;')
+            rl.addWidget(lbl, 1)
+            src_lbl = QLabel(tag)
+            src_lbl.setStyleSheet(f'font-family: "{FONT_MONO}"; font-size: 7pt; color: #6B6F7C;')
+            rl.addWidget(src_lbl)
+            btn_x = QPushButton()
+            btn_x.setObjectName("rowIcon")
+            btn_x.setIcon(_make_icon("close", "#8E93A0", 11))
+            btn_x.setIconSize(QSize(10, 10))
+            btn_x.setCursor(Qt.CursorShape.PointingHandCursor)
+            wrong_k = r.wrong
+            btn_x.clicked.connect(lambda checked=False, _w=wrong_k: self._remove_dict_rule(_w))
+            rl.addWidget(btn_x)
+            self._dict_lay.addWidget(row)
+
+        for w_term in standalone[:30]:
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(4, 3, 2, 3)
+            rl.setSpacing(6)
+            lbl = QLabel(w_term)
+            lbl.setStyleSheet(f'font-family: "{FONT_MONO}"; font-size: 8pt; color: #E4E7EE;')
+            rl.addWidget(lbl, 1)
+            btn_x = QPushButton()
+            btn_x.setObjectName("rowIcon")
+            btn_x.setIcon(_make_icon("close", "#8E93A0", 11))
+            btn_x.setIconSize(QSize(10, 10))
+            btn_x.setCursor(Qt.CursorShape.PointingHandCursor)
+            term_k = w_term
+            btn_x.clicked.connect(lambda checked=False, _t=term_k: self._remove_dict_word(_t))
+            rl.addWidget(btn_x)
+            self._dict_lay.addWidget(row)
+
+    def _remove_dict_rule(self, wrong: str) -> None:
+        self._dictionary.remove_rule(wrong)
+        self.refresh_dictionary()
+
+    def _remove_dict_word(self, word: str) -> None:
+        self._dictionary.remove_word(word)
+        self.refresh_dictionary()
+
     def _refresh_hotkey_ui(self) -> None:
         self.inline_hotkey.set_hotkey_label(self._config.ptt_label)
         self.settings_hotkey.set_hotkey_label(self._config.ptt_label)
@@ -1319,6 +1865,8 @@ class OrateDashboard(QMainWindow):
         self._config.save()
         self._refresh_hotkey_ui()
         self.config_changed.emit()
+        if hasattr(self, "companion"):
+            self.companion.react_to_event("config")
 
     def _toggle_capture(self) -> None:
         if self._capturing:
@@ -1383,6 +1931,7 @@ class OrateDashboard(QMainWindow):
         self._config.enable_sounds = self.chk_sounds.isChecked()
         self._config.restore_clipboard = self.chk_clipboard.isChecked()
         self._config.add_trailing_space = self.chk_trailing_space.isChecked()
+        self._config.auto_learn_edits = self.chk_auto_learn.isChecked()
         self._config.dock_edge = self.cmb_dock.currentData() or "bottom"
         self._config.launch_at_startup = self.chk_startup.isChecked()
         self._config.save()
@@ -1395,6 +1944,8 @@ class OrateDashboard(QMainWindow):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         enable_win_acrylic(int(self.winId()))
+        if self._stack.currentIndex() == 0 and self._ambient_ear_enabled and self._live_state == "idle":
+            self._start_ambient_ear()
         if self._stack.currentIndex() == 2:
             self._restart_mic_meter()
             self._meter_timer.start()
@@ -1403,10 +1954,69 @@ class OrateDashboard(QMainWindow):
         if self._capturing:
             self._stop_capture_ui()
             self.request_capture_stop.emit()
+        self._stop_ambient_ear()
         self._stop_mic_meter()
         self._meter_timer.stop()
         event.ignore()
         self.hide()
+
+    def _set_ambient_ear(self, enabled: bool) -> None:
+        self._ambient_ear_enabled = bool(enabled)
+        if enabled and self.isVisible() and self._stack.currentIndex() == 0 and self._live_state == "idle":
+            self._start_ambient_ear()
+        else:
+            self._stop_ambient_ear()
+
+    def _start_ambient_ear(self) -> None:
+        self._stop_ambient_ear()
+        try:
+            dev_idx = resolve_device_index(self._config.mic_device_name)
+
+            def _cb(indata, frames, time_info, status):
+                mono = indata[:, 0]
+                if mono.size < 64:
+                    return
+                win = mono * np.hanning(mono.size)
+                spec = np.abs(np.fft.rfft(win))
+                edges = np.geomspace(2, max(12, spec.size - 1), 12).astype(int)
+                bars = []
+                for i in range(11):
+                    lo = edges[i]
+                    hi = max(lo + 1, edges[i + 1])
+                    mag = float(np.mean(spec[lo:hi]))
+                    val = min(1.0, max(0.0, (mag - 0.14) / 2.6)) ** 0.72
+                    bars.append(val)
+                self._ambient_bars = bars
+
+            self._ambient_stream = sd.InputStream(
+                samplerate=SAMPLE_RATE,
+                channels=1,
+                dtype="float32",
+                blocksize=512,
+                device=dev_idx,
+                callback=_cb,
+            )
+            self._ambient_stream.start()
+            self._ambient_timer.start()
+        except Exception:
+            self._ambient_stream = None
+            self._ambient_bars = [0.0] * 11
+
+    def _stop_ambient_ear(self) -> None:
+        if hasattr(self, "_ambient_timer"):
+            self._ambient_timer.stop()
+        if self._ambient_stream is not None:
+            try:
+                self._ambient_stream.stop()
+                self._ambient_stream.close()
+            except Exception:
+                pass
+            self._ambient_stream = None
+        self._ambient_bars = [0.0] * 11
+
+    def _tick_ambient_ear(self) -> None:
+        if hasattr(self, "companion") and self._live_state == "idle":
+            self.companion.update_live_levels(self._ambient_bars)
 
     def _restart_mic_meter(self) -> None:
         self._stop_mic_meter()
