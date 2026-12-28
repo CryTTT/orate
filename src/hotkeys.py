@@ -196,6 +196,7 @@ class GlobalHotkeyManager:
         paste_last_vks: list[int],
         copy_last_vks: list[int],
         on_event: Callable[[str, object], None],
+        tts_vks: Optional[list[int]] = None,
     ) -> None:
         self._on_event = on_event
         self._event_q: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -205,6 +206,7 @@ class GlobalHotkeyManager:
         self._lock_vks: set[int] = set(hands_free_lock_vks)
         self._paste_last_vks: set[int] = set(paste_last_vks)
         self._copy_last_vks: set[int] = set(copy_last_vks)
+        self._tts_vks: set[int] = set(tts_vks) if tts_vks else set()
 
         self._pressed: set[int] = set()
         self._suppressed_vks: set[int] = set()
@@ -232,6 +234,7 @@ class GlobalHotkeyManager:
         hands_free_lock_vks: Optional[list[int]] = None,
         paste_last_vks: Optional[list[int]] = None,
         copy_last_vks: Optional[list[int]] = None,
+        tts_vks: Optional[list[int]] = None,
     ) -> None:
         with self._state_lock:
             self._ptt_vks = set(ptt_vks)
@@ -241,6 +244,8 @@ class GlobalHotkeyManager:
                 self._paste_last_vks = set(paste_last_vks)
             if copy_last_vks is not None:
                 self._copy_last_vks = set(copy_last_vks)
+            if tts_vks is not None:
+                self._tts_vks = set(tts_vks)
             self._pressed.clear()
             self._suppressed_vks.clear()
             self._ptt_active = False
@@ -355,7 +360,7 @@ class GlobalHotkeyManager:
         if self._recording_state == "hands_free":
             self._hands_free_active = False
             self._emit("hands_free_stop")
-        elif self._recording_state == "idle":
+        elif self._recording_state in ("idle", "reading", "paused", "loading"):
             self._emit("ptt_down")
 
     def _deactivate_ptt_unlocked(self) -> None:
@@ -372,6 +377,7 @@ class GlobalHotkeyManager:
         prev_esc = False
         prev_paste = False
         prev_copy = False
+        prev_tts = False
         fallback_hits = 0
 
         while self._running:
@@ -404,25 +410,32 @@ class GlobalHotkeyManager:
                             self._emit("lock_hands_free")
                             break
 
-                # 4. Esc cancel fallback
+                # 4. Esc cancel fallback (cancels STT recording OR stops Read-Aloud playback)
                 esc_now = bool(user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
-                if esc_now and not prev_esc and self._recording_state in ("ptt", "hands_free"):
+                if esc_now and not prev_esc and self._recording_state in ("ptt", "hands_free", "reading", "paused", "loading"):
                     self._ptt_active = False
                     self._hands_free_active = False
                     self._emit("cancel")
                 prev_esc = esc_now
 
-                # 5. Replay shortcuts fallback when idle
+                # 5. Read-Aloud & Replay shortcuts fallback
                 now = time.monotonic()
+                tts_now = self._all_physically_down(self._tts_vks)
                 paste_now = self._all_physically_down(self._paste_last_vks)
                 copy_now = self._all_physically_down(self._copy_last_vks)
-                if self._recording_state == "idle" and (now - self._last_combo_fire) > 0.35:
-                    if paste_now and not prev_paste:
+                if self._recording_state in ("idle", "reading", "paused", "loading") and (now - self._last_combo_fire) > 0.38:
+                    if tts_now and not prev_tts and not ptt_now:
+                        self._last_combo_fire = now
+                        if VK_LWIN in self._tts_vks or VK_RWIN in self._tts_vks:
+                            self._emit("__dummy_key__")
+                        self._emit("tts_trigger")
+                    elif self._recording_state == "idle" and paste_now and not prev_paste:
                         self._last_combo_fire = now
                         self._emit("paste_last")
-                    elif copy_now and not prev_copy:
+                    elif self._recording_state == "idle" and copy_now and not prev_copy:
                         self._last_combo_fire = now
                         self._emit("copy_last")
+                prev_tts = tts_now
                 prev_paste = paste_now
                 prev_copy = copy_now
 
@@ -486,8 +499,8 @@ class GlobalHotkeyManager:
 
                 # --- Key DOWN ---
                 if is_down:
-                    # 1. Cancel recording on Esc
-                    if vk == VK_ESCAPE and self._recording_state in ("ptt", "hands_free"):
+                    # 1. Cancel recording or Read-Aloud on Esc
+                    if vk == VK_ESCAPE and self._recording_state in ("ptt", "hands_free", "reading", "paused", "loading"):
                         self._ptt_active = False
                         self._hands_free_active = False
                         self._suppressed_vks.add(vk)
@@ -535,8 +548,27 @@ class GlobalHotkeyManager:
                             return 1
                         return user32.CallNextHookEx(self._hook_handle, nCode, wParam, lParam)
 
-                    # 4. Replay shortcuts when idle
+                    # 4. Read-Aloud & Replay shortcuts
                     now = time.monotonic()
+                    if (
+                        self._tts_vks
+                        and self._recording_state in ("idle", "reading", "paused", "loading")
+                        and not self._ptt_active
+                        and self._matches_set_live(self._tts_vks, vk)
+                        and not was_pressed
+                        and (now - self._last_combo_fire) > 0.38
+                    ):
+                        self._last_combo_fire = now
+                        norm_vk = _normalize_vk(vk, self._tts_vks)
+                        should_suppress = norm_vk in (VK_LWIN, VK_RWIN) or (0x70 <= norm_vk <= 0x87)
+                        if (VK_LWIN in self._tts_vks or VK_RWIN in self._tts_vks) and not should_suppress:
+                            self._emit("__dummy_key__")
+                        self._emit("tts_trigger")
+                        if should_suppress:
+                            self._suppressed_vks.add(vk)
+                            return 1
+                        return user32.CallNextHookEx(self._hook_handle, nCode, wParam, lParam)
+
                     if self._recording_state == "idle" and (now - self._last_combo_fire) > 0.35:
                         if self._paste_last_vks and self._matches_set_live(self._paste_last_vks, vk) and not was_pressed:
                             self._last_combo_fire = now

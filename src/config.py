@@ -75,6 +75,13 @@ HOTKEY_PRESETS = [
     {"id": "f9", "label": "F9", "vks": [120]},
 ]
 
+TTS_HOTKEY_PRESETS = [
+    {"id": "lalt+lwin", "label": "Alt + Win", "vks": [164, 91]},
+    {"id": "lctrl+lshift+r", "label": "Ctrl + Shift + R", "vks": [162, 160, 82]},
+    {"id": "lalt+lshift+r", "label": "Alt + Shift + R", "vks": [164, 160, 82]},
+    {"id": "f10", "label": "F10", "vks": [121]},
+]
+
 
 def get_model_info(model_id: str) -> dict[str, Any]:
     for m in MODEL_CATALOG:
@@ -100,6 +107,12 @@ class AppConfig:
     # Quick replay shortcuts matching Wispr Flow Windows defaults
     paste_last_vks: list[int] = field(default_factory=lambda: [160, 164, 90])   # Shift + Alt + Z
     copy_last_vks: list[int] = field(default_factory=lambda: [160, 164, 88])    # Shift + Alt + X
+
+    # Local Read-Aloud (TTS — Kokoro-82M INT8 ONNX) settings
+    tts_vks: list[int] = field(default_factory=lambda: [164, 91])               # Alt + Win
+    tts_label: str = "Alt + Win"
+    tts_voice: str = "af_heart"
+    tts_speed: float = 1.0
 
     # Audio & Mic settings
     mic_device_name: str = ""   # Empty string = System Default

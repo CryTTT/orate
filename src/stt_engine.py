@@ -42,17 +42,133 @@ def is_model_cached(model_id: str) -> bool:
     return False
 
 
+# Words that almost never end a complete English sentence (indicate a mid-sentence pause/cut)
+_DANGLING_END_WORDS = frozenset({
+    "a", "an", "the", "my", "your", "our", "their", "his", "her", "its",
+    "this", "these", "those", "some", "any", "every", "each",
+    "and", "or", "but", "nor", "yet", "so", "because", "although", "though",
+    "while", "whereas", "unless", "until", "since", "whether", "if",
+    "that", "which", "who", "whom", "whose", "where", "when", "what",
+    "to", "of", "for", "with", "in", "on", "at", "from", "by", "about",
+    "into", "onto", "through", "during", "before", "after", "between", "under", "over", "without", "as",
+    "is", "are", "was", "were", "am", "be", "being", "been",
+    "have", "has", "had", "do", "does", "did",
+    "can", "could", "will", "would", "shall", "should", "may", "might", "must",
+    "just", "very", "really", "also", "even", "still", "kind", "sort", "able",
+})
+
+# Lowercase clause starters that sound best with a comma rather than nothing when fixing a false period
+_COMMA_CONTINUATIONS = frozenset({
+    "which", "where", "while", "although", "though", "whereas",
+    "especially", "including", "because", "but", "so", "yet",
+})
+
+# Words that should stay capitalized even when joining mid-sentence
+_KEEP_CAPITALIZED_PREFIXES = ("I", "I'm", "I've", "I'll", "I'd")
+
+# Common abbreviations whose trailing period is legitimate (not a false pause period)
+_ABBREV_ENDS = frozenset({
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "inc", "ltd", "e.g", "i.e", "u.s", "u.k",
+})
+
+
+def _should_keep_cap(word: str) -> bool:
+    clean = re.sub(r"^[^\w]+|[^\w']+$", "", word)
+    if not clean:
+        return True
+    if clean in _KEEP_CAPITALIZED_PREFIXES:
+        return True
+    # Acronyms / mixed-case brands (AI, CPU, TTS, PySide6, GitHub, iPhone)
+    if len(clean) >= 2 and clean.isupper():
+        return True
+    if any(ch.isupper() for ch in clean[1:]):
+        return True
+    return False
+
+
+def _lowercase_first_word(text: str) -> str:
+    m = re.match(r"^(\s*)(\S+)(.*)$", text, flags=re.DOTALL)
+    if not m:
+        return text
+    lead, first, rest = m.group(1), m.group(2), m.group(3)
+    if _should_keep_cap(first):
+        return text
+    return lead + first[0].lower() + first[1:] + rest
+
+
+def _ends_with_abbrev(text: str) -> bool:
+    m = re.search(r"([A-Za-z]+(?:\.[A-Za-z]+)*)\.$", text.strip())
+    if not m:
+        return False
+    return m.group(1).lower() in _ABBREV_ENDS
+
+
+def repair_pause_punctuation(text: str) -> str:
+    """Repair unnatural mid-sentence full stops caused by brief natural human speech pauses.
+
+    Pure deterministic rules (<0.2 ms):
+    - Fixes '. <lowercase>' (e.g. 'small pauses. which come' -> 'small pauses, which come',
+      'human speech. as a new sentence' -> 'human speech as a new sentence')
+    - Fixes dangling-word false periods (e.g. 'trying to. Fix' -> 'trying to fix')
+    - Fixes stray capitalization after mid-sentence commas + conjunctions (', but See' -> ', but see')
+    - Preserves real sentences, decimals (3.14), ellipses (...), abbreviations (Dr., e.g.), and 'I'/acronyms.
+    """
+    if not text or len(text) < 4:
+        return text
+
+    s = re.sub(r"\s+", " ", text).strip()
+
+    # 1. Fix false period followed by a lowercase word: "...pauses. which..." or "...speech. as..."
+    def _fix_period_lower(m: re.Match) -> str:
+        before_word = m.group(1)
+        nxt_word = m.group(2)
+        if before_word.lower() in _ABBREV_ENDS:
+            return m.group(0)
+        if nxt_word.lower() in _COMMA_CONTINUATIONS:
+            return f"{before_word}, {nxt_word}"
+        return f"{before_word} {nxt_word}"
+
+    s = re.sub(r"\b([A-Za-z0-9]+)\.(?!\.)\s+([a-z][a-z']*)\b", _fix_period_lower, s)
+
+    # 2. Fix period right after a dangling word that cannot end a sentence: "able to. Read" / "in the. Box"
+    def _fix_dangling_period(m: re.Match) -> str:
+        w_prev = m.group(1)
+        w_next = m.group(2)
+        if w_prev.lower() in _DANGLING_END_WORDS:
+            w_out = w_next if _should_keep_cap(w_next) else (w_next[0].lower() + w_next[1:])
+            return f"{w_prev} {w_out}"
+        return m.group(0)
+
+    s = re.sub(r"\b([A-Za-z]+)\.(?!\.)\s+([A-Z][A-Za-z']*)\b", _fix_dangling_period, s)
+
+    # 3. Fix stray capitalization right after comma + conjunction (", but See" -> ", but see")
+    def _fix_comma_conj_cap(m: re.Match) -> str:
+        prefix = m.group(1)
+        w_next = m.group(2)
+        if _should_keep_cap(w_next):
+            return m.group(0)
+        return f"{prefix}{w_next[0].lower()}{w_next[1:]}"
+
+    s = re.sub(
+        r"(,\s*(?:and|but|or|so|because|which|while|though|although|when|where|if|as|that)\s+)([A-Z][a-z']+)\b",
+        _fix_comma_conj_cap,
+        s,
+    )
+
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def stitch_transcript_parts(parts: list[str]) -> str:
-    """Cleanly join live-streamed transcript chunks without duplicate boundary words or odd spacing."""
+    """Cleanly join live-streamed transcript chunks without duplicate words or false pause periods."""
     cleaned = [re.sub(r"\s+", " ", p).strip() for p in parts if p and p.strip()]
     if not cleaned:
         return ""
     if len(cleaned) == 1:
-        return cleaned[0]
+        return repair_pause_punctuation(cleaned[0])
 
     merged = cleaned[0]
     for nxt in cleaned[1:]:
-        # Deduplicate exact 1-word overlap at chunk boundary (rare edge case during continuous speech)
+        # Deduplicate exact 1-word overlap at chunk boundary
         prev_words = merged.split()
         next_words = nxt.split()
         if prev_words and next_words:
@@ -62,13 +178,37 @@ def stitch_transcript_parts(parts: list[str]) -> str:
                 nxt = " ".join(next_words[1:]).strip()
                 if not nxt:
                     continue
+
+        # Smooth grammar-aware join across chunk boundaries
+        prev_last_word = re.sub(r"[^\w]+$", "", merged.split()[-1]).lower() if merged.split() else ""
+        nxt_first_word = re.sub(r"^[^\w]+|[^\w']+$", "", nxt.split()[0]) if nxt.split() else ""
+
         if nxt[0] in ",.!?;:":
             merged = merged + nxt
+        elif merged.endswith(",") or merged.endswith(";") or merged.endswith(":"):
+            # Previous chunk ended mid-sentence on a comma -> don't start next chunk with stray capital!
+            merged = merged + " " + _lowercase_first_word(nxt)
+        elif merged.endswith(".") and not merged.endswith("...") and not _ends_with_abbrev(merged):
+            # Case A: Next chunk begins lowercase -> clearly a false period from chunk split!
+            if nxt_first_word and nxt_first_word[0].islower():
+                sep = ", " if nxt_first_word.lower() in _COMMA_CONTINUATIONS else " "
+                merged = merged[:-1] + sep + nxt
+            # Case B: Previous chunk ended on a dangling word ("...able to.", "...not, but.")
+            elif prev_last_word in _DANGLING_END_WORDS:
+                merged = merged[:-1] + " " + _lowercase_first_word(nxt)
+            # Case C: Next chunk begins with a strong subordinating continuation ("Which", "Because", "And", "But", "As", "So")
+            elif nxt_first_word.lower() in {"which", "whereas", "although", "though", "because", "and", "but", "or", "so", "as", "that"}:
+                sep = ", " if nxt_first_word.lower() in _COMMA_CONTINUATIONS else " "
+                merged = merged[:-1] + sep + _lowercase_first_word(nxt)
+            else:
+                merged = merged + " " + nxt
+        elif prev_last_word in _DANGLING_END_WORDS:
+            merged = merged + " " + _lowercase_first_word(nxt)
         else:
             merged = merged + " " + nxt
 
     merged = re.sub(r"\s+([,.!?;:])", r"\1", merged)
-    return re.sub(r"\s+", " ", merged).strip()
+    return repair_pause_punctuation(merged)
 
 # Common Whisper hallucination artifacts on near-silent clips
 _WHISPER_HALLUCINATION_RE = re.compile(

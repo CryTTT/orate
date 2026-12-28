@@ -84,6 +84,7 @@ QMenu::indicator {
 
 class TrayController(QObject):
     toggle_dictation = Signal()
+    read_selected = Signal()
     select_model = Signal(str)
     select_mic = Signal(str)
     toggle_hide_idle = Signal(bool)
@@ -163,6 +164,14 @@ class TrayController(QObject):
         act_rec = QAction("Stop Dictation" if is_rec else "Start Hands-Free Dictation", self.menu)
         act_rec.triggered.connect(self.toggle_dictation.emit)
         self.menu.addAction(act_rec)
+
+        is_tts = self._state in ("reading", "paused", "loading")
+        act_tts = QAction(
+            "Stop Reading Aloud" if is_tts else f"Read Selected Text   ({self._config.tts_label})",
+            self.menu,
+        )
+        act_tts.triggered.connect(self.read_selected.emit)
+        self.menu.addAction(act_tts)
 
         # Replay last
         has_last = bool(self._config.last_transcript)

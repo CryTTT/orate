@@ -53,7 +53,14 @@ from PySide6.QtWidgets import (
 
 from .audio import SAMPLE_RATE, list_input_devices, resolve_device_index
 from .companion import LiquidCompanionStage
-from .config import APPDATA_DIR, HOTKEY_PRESETS, MODEL_CATALOG, WHISPER_LANGUAGES, AppConfig
+from .config import (
+    APPDATA_DIR,
+    HOTKEY_PRESETS,
+    MODEL_CATALOG,
+    TTS_HOTKEY_PRESETS,
+    WHISPER_LANGUAGES,
+    AppConfig,
+)
 from .dictionary import DictionaryStore
 from .fonts import FONT_DISPLAY, FONT_MONO, FONT_SANS, load_bundled_fonts
 from .glass import (
@@ -72,6 +79,7 @@ from .injector import set_clipboard_text
 from .startup import is_startup_enabled
 from .stt_engine import is_model_cached
 from .tray import make_tray_icon
+from .tts_engine import TTS_SPEED_STEPS, TTS_VOICES, is_tts_model_cached
 
 
 def _make_icon(kind: str, color: str = "#D4D4D8", size: int = 20) -> QIcon:
@@ -155,6 +163,16 @@ def _make_icon(kind: str, color: str = "#D4D4D8", size: int = 20) -> QIcon:
         path.moveTo(s * 0.24, s * 0.38)
         path.lineTo(s * 0.50, s * 0.64)
         path.lineTo(s * 0.76, s * 0.38)
+        p.drawPath(path)
+
+    elif kind == "play":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        path = QPainterPath()
+        path.moveTo(s * 0.32, s * 0.22)
+        path.lineTo(s * 0.78, s * 0.50)
+        path.lineTo(s * 0.32, s * 0.78)
+        path.closeSubpath()
         p.drawPath(path)
 
     p.end()
@@ -411,9 +429,10 @@ class InlineHotkeyControl(QWidget):
     clicked_record = Signal()
     preset_selected = Signal(dict)
 
-    def __init__(self, label: str = "Ctrl + Win") -> None:
+    def __init__(self, label: str = "Ctrl + Win", presets: Optional[list[dict]] = None) -> None:
         super().__init__()
         self._label = label
+        self._presets = presets if presets is not None else HOTKEY_PRESETS
         self._capturing = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click to override hotkey · Right-click for presets")
@@ -464,7 +483,7 @@ class InlineHotkeyControl(QWidget):
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.RightButton:
             menu = QMenu(self)
-            for preset in HOTKEY_PRESETS:
+            for preset in self._presets:
                 act = QAction(preset["label"], menu)
                 act.triggered.connect(lambda checked=False, p=preset: self.preset_selected.emit(p))
                 menu.addAction(act)
@@ -484,6 +503,7 @@ class CompactTranscriptRow(QWidget):
     """Serene, single-line collapsible transcript row with HOVER-ONLY actions (zero buttons at rest!)."""
 
     copied = Signal(str)
+    speak_requested = Signal(str)
     starred_toggled = Signal(int)
     deleted = Signal(int)
 
@@ -527,6 +547,15 @@ class CompactTranscriptRow(QWidget):
         al = QHBoxLayout(self._actions_box)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(2)
+
+        self.btn_speak = QPushButton()
+        self.btn_speak.setObjectName("rowIcon")
+        self.btn_speak.setIcon(_make_icon("play", "#C4BCC8", 14))
+        self.btn_speak.setIconSize(QSize(12, 12))
+        self.btn_speak.setToolTip("Read aloud")
+        self.btn_speak.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_speak.clicked.connect(lambda: self.speak_requested.emit(self.entry.text))
+        al.addWidget(self.btn_speak)
 
         self.btn_copy = QPushButton()
         self.btn_copy.setObjectName("rowIcon")
@@ -919,6 +948,8 @@ class OrateDashboard(QMainWindow):
     config_changed = Signal()
     request_model_select = Signal(str)
     request_start_dictation = Signal()
+    request_speak_text = Signal(str)
+    request_stop_tts = Signal()
     request_capture_start = Signal()
     request_capture_stop = Signal()
 
@@ -936,6 +967,7 @@ class OrateDashboard(QMainWindow):
         self._dictionary = dictionary if dictionary is not None else DictionaryStore()
         self._starred_only = False
         self._capturing = False
+        self._capture_target = "ptt"  # "ptt" | "tts"
         self._model_busy = False
         self._drag_offset: Optional[QPoint] = None
         self._meter_stream: Optional[sd.InputStream] = None
@@ -1178,6 +1210,9 @@ class OrateDashboard(QMainWindow):
         return stage
 
     def _on_whisper_clicked(self) -> None:
+        if self._live_state in ("reading", "paused"):
+            self.request_stop_tts.emit()
+            return
         self.request_start_dictation.emit()
 
     def _update_whisper_quote(self) -> None:
@@ -1187,11 +1222,21 @@ class OrateDashboard(QMainWindow):
             self.btn_whisper.setText("Listening…  click to finish")
             self.btn_whisper.setToolTip("Click to stop recording")
             return
+        if self._live_state == "reading":
+            self.btn_whisper.setText("Reading aloud…  click or press Esc to stop")
+            self.btn_whisper.setToolTip("Click to stop reading aloud")
+            return
+        if self._live_state == "paused":
+            self.btn_whisper.setText("Paused  ·  click or press Esc to stop")
+            self.btn_whisper.setToolTip("Click to stop reading aloud")
+            return
         if self._live_state == "transcribing":
-            self.btn_whisper.setText("Transcribing locally…")
+            self.btn_whisper.setText("Thinking…")
             self.btn_whisper.setToolTip("")
             return
-        self.btn_whisper.setText(f"Hold {self._config.ptt_label} anywhere  ·  poke, pet, or double-click")
+        self.btn_whisper.setText(
+            f"Hold {self._config.ptt_label} to dictate  ·  {self._config.tts_label} reads selected text"
+        )
         self.btn_whisper.setToolTip("Click to start hands-free dictation · Right-click bird to ruffle feathers")
 
     def _on_search_changed(self, _text: str) -> None:
@@ -1285,7 +1330,62 @@ class OrateDashboard(QMainWindow):
         l_lay.addWidget(self.cmb_whisper_lang)
         outer.addWidget(self._lang_card)
 
+        # Local Read-Aloud Voice card (Kokoro-82M INT8 ONNX — 100% local, Apache 2.0)
+        tts_card = GlassCard(radius=18.0)
+        t_lay = QHBoxLayout(tts_card)
+        t_lay.setContentsMargins(20, 14, 20, 14)
+        t_lay.setSpacing(12)
+
+        t_info = QVBoxLayout()
+        t_info.setSpacing(2)
+        t_title = QLabel("Read Aloud · Kokoro-82M")
+        t_title.setStyleSheet(
+            f'font-family: "{FONT_DISPLAY}", "{FONT_SANS}"; font-size: 11.5pt; font-weight: 700; color: #FAF5EF;'
+        )
+        t_info.addWidget(t_title)
+        self._lbl_tts_status = QLabel("100% local ONNX voice")
+        self._lbl_tts_status.setStyleSheet("font-size: 8.1pt; color: #A69EA8;")
+        t_info.addWidget(self._lbl_tts_status)
+        t_lay.addLayout(t_info, 1)
+
+        self.cmb_tts_voice = QComboBox()
+        self.cmb_tts_voice.setMinimumWidth(220)
+        for vid, label, _lang in TTS_VOICES:
+            self.cmb_tts_voice.addItem(label, vid)
+        self.cmb_tts_voice.currentIndexChanged.connect(self._save_from_ui)
+        t_lay.addWidget(self.cmb_tts_voice)
+
+        self.cmb_tts_speed = QComboBox()
+        self.cmb_tts_speed.setFixedWidth(84)
+        for sp in TTS_SPEED_STEPS:
+            txt = f"{sp:.2f}".rstrip("0").rstrip(".") + "×"
+            self.cmb_tts_speed.addItem(txt, sp)
+        self.cmb_tts_speed.currentIndexChanged.connect(self._save_from_ui)
+        t_lay.addWidget(self.cmb_tts_speed)
+
+        self.btn_tts_preview = QPushButton("Preview")
+        self.btn_tts_preview.setObjectName("chromeAction")
+        self.btn_tts_preview.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_tts_preview.clicked.connect(self._preview_tts_voice)
+        t_lay.addWidget(self.btn_tts_preview)
+
+        outer.addWidget(tts_card)
+        self.refresh_tts_status()
+
         return page
+
+    def _preview_tts_voice(self) -> None:
+        self.request_speak_text.emit(
+            "Hello! Orate reads your highlighted text aloud privately, right on your laptop."
+        )
+
+    def refresh_tts_status(self) -> None:
+        if not hasattr(self, "_lbl_tts_status"):
+            return
+        if is_tts_model_cached():
+            self._lbl_tts_status.setText(f"Ready locally · Highlight text & press {self._config.tts_label}")
+        else:
+            self._lbl_tts_status.setText(f"Downloads once on first use (~115 MB) · {self._config.tts_label}")
 
     def _rebuild_model_cards(self) -> None:
         while self._model_cards_lay.count():
@@ -1377,19 +1477,24 @@ class OrateDashboard(QMainWindow):
         left = QVBoxLayout()
         left.setSpacing(14)
 
-        # Shortcut card (ONE clean inline control — no 6-button clutter!)
-        hk_card = GlassCard(radius=18.0, dotted=True)
+        # Shortcuts card (Dictate + Read Aloud — clean two-row inline controls)
+        hk_card = GlassCard(radius=18.0)
         hk_lay = QVBoxLayout(hk_card)
-        hk_lay.setContentsMargins(22, 18, 22, 18)
-        hk_lay.setSpacing(12)
+        hk_lay.setContentsMargins(20, 15, 20, 14)
+        hk_lay.setSpacing(10)
 
-        lbl_hk = QLabel("SHORTCUT")
+        lbl_hk = QLabel("SHORTCUTS")
         lbl_hk.setObjectName("monoMicro")
         hk_lay.addWidget(lbl_hk)
 
         hk_row = QHBoxLayout()
-        self.settings_hotkey = InlineHotkeyControl(self._config.ptt_label)
-        self.settings_hotkey.clicked_record.connect(self._toggle_capture)
+        hk_row.setSpacing(10)
+        lbl_ptt_t = QLabel("Dictate")
+        lbl_ptt_t.setFixedWidth(74)
+        lbl_ptt_t.setStyleSheet("font-size: 9pt; color: #C4BCC8;")
+        hk_row.addWidget(lbl_ptt_t)
+        self.settings_hotkey = InlineHotkeyControl(self._config.ptt_label, presets=HOTKEY_PRESETS)
+        self.settings_hotkey.clicked_record.connect(lambda: self._toggle_capture("ptt"))
         self.settings_hotkey.preset_selected.connect(self._apply_preset)
         hk_row.addWidget(self.settings_hotkey)
         hk_row.addStretch(1)
@@ -1397,12 +1502,31 @@ class OrateDashboard(QMainWindow):
         self.btn_change_hk = QPushButton("Change")
         self.btn_change_hk.setObjectName("textLink")
         self.btn_change_hk.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_change_hk.clicked.connect(self._toggle_capture)
+        self.btn_change_hk.clicked.connect(lambda: self._toggle_capture("ptt"))
         hk_row.addWidget(self.btn_change_hk)
         hk_lay.addLayout(hk_row)
 
-        hk_note = QLabel("Click keys to record any shortcut · Right-click for presets · Space locks hands-free")
-        hk_note.setStyleSheet("font-size: 8.2pt; color: #747884;")
+        tts_hk_row = QHBoxLayout()
+        tts_hk_row.setSpacing(10)
+        lbl_tts_t = QLabel("Read aloud")
+        lbl_tts_t.setFixedWidth(74)
+        lbl_tts_t.setStyleSheet("font-size: 9pt; color: #C4BCC8;")
+        tts_hk_row.addWidget(lbl_tts_t)
+        self.settings_tts_hotkey = InlineHotkeyControl(self._config.tts_label, presets=TTS_HOTKEY_PRESETS)
+        self.settings_tts_hotkey.clicked_record.connect(lambda: self._toggle_capture("tts"))
+        self.settings_tts_hotkey.preset_selected.connect(self._apply_tts_preset)
+        tts_hk_row.addWidget(self.settings_tts_hotkey)
+        tts_hk_row.addStretch(1)
+
+        self.btn_change_tts_hk = QPushButton("Change")
+        self.btn_change_tts_hk.setObjectName("textLink")
+        self.btn_change_tts_hk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_change_tts_hk.clicked.connect(lambda: self._toggle_capture("tts"))
+        tts_hk_row.addWidget(self.btn_change_tts_hk)
+        hk_lay.addLayout(tts_hk_row)
+
+        hk_note = QLabel("Click any shortcut to record custom keys · Right-click for presets")
+        hk_note.setStyleSheet("font-size: 8pt; color: #8E8696;")
         hk_note.setWordWrap(True)
         hk_lay.addWidget(hk_note)
         left.addWidget(hk_card)
@@ -1580,6 +1704,8 @@ class OrateDashboard(QMainWindow):
     def sync_from_config(self) -> None:
         widgets = (
             self.cmb_whisper_lang,
+            self.cmb_tts_voice,
+            self.cmb_tts_speed,
             self.cmb_mic,
             self.chk_hide_idle,
             self.chk_mute,
@@ -1596,6 +1722,12 @@ class OrateDashboard(QMainWindow):
             lidx = self.cmb_whisper_lang.findData(self._config.whisper_language)
             if lidx >= 0:
                 self.cmb_whisper_lang.setCurrentIndex(lidx)
+            vidx = self.cmb_tts_voice.findData(self._config.tts_voice)
+            if vidx >= 0:
+                self.cmb_tts_voice.setCurrentIndex(vidx)
+            sidx = self.cmb_tts_speed.findData(self._config.tts_speed)
+            if sidx >= 0:
+                self.cmb_tts_speed.setCurrentIndex(sidx)
             self._populate_mics()
             self.chk_hide_idle.setChecked(self._config.hide_pill_when_idle)
             self.chk_mute.setChecked(self._config.mute_system_audio)
@@ -1609,6 +1741,7 @@ class OrateDashboard(QMainWindow):
                 self.cmb_dock.setCurrentIndex(didx)
             self._refresh_hotkey_ui()
             self._rebuild_model_cards()
+            self.refresh_tts_status()
             if hasattr(self, "companion"):
                 tag_map = {
                     "parakeet-tdt-0.6b-v3": "PARAKEET v3",
@@ -1713,6 +1846,7 @@ class OrateDashboard(QMainWindow):
                 self._feed_lay.addWidget(sep)
 
             row = CompactTranscriptRow(entry, alt=(row_in_group % 2 == 1))
+            row.speak_requested.connect(self.request_speak_text.emit)
             row.copied.connect(lambda _t: self.companion.react_to_event("copy") if hasattr(self, "companion") else None)
             row.starred_toggled.connect(self._on_toggle_star)
             row.deleted.connect(self._on_delete_entry)
@@ -1857,6 +1991,10 @@ class OrateDashboard(QMainWindow):
     def _refresh_hotkey_ui(self) -> None:
         self.inline_hotkey.set_hotkey_label(self._config.ptt_label)
         self.settings_hotkey.set_hotkey_label(self._config.ptt_label)
+        if hasattr(self, "settings_tts_hotkey"):
+            self.settings_tts_hotkey.set_hotkey_label(self._config.tts_label)
+        self.refresh_tts_status()
+        self._update_whisper_quote()
 
     def _apply_preset(self, preset: dict) -> None:
         self._stop_capture_ui()
@@ -1868,28 +2006,53 @@ class OrateDashboard(QMainWindow):
         if hasattr(self, "companion"):
             self.companion.react_to_event("config")
 
-    def _toggle_capture(self) -> None:
+    def _apply_tts_preset(self, preset: dict) -> None:
+        self._stop_capture_ui()
+        self._config.tts_vks = list(preset["vks"])
+        self._config.tts_label = preset["label"]
+        self._config.save()
+        self._refresh_hotkey_ui()
+        self.config_changed.emit()
+        if hasattr(self, "companion"):
+            self.companion.react_to_event("config")
+
+    def _toggle_capture(self, target: str = "ptt") -> None:
         if self._capturing:
+            prev = self._capture_target
             self._stop_capture_ui()
             self.request_capture_stop.emit()
+            if prev == target:
+                return
+        self._capturing = True
+        self._capture_target = target
+        if target == "tts":
+            self.btn_change_tts_hk.setText("Cancel (Esc)")
+            self.settings_tts_hotkey.set_capturing(True)
         else:
-            self._capturing = True
             self.btn_change_hk.setText("Cancel (Esc)")
             self.inline_hotkey.set_capturing(True)
             self.settings_hotkey.set_capturing(True)
-            self.request_capture_start.emit()
+        self.request_capture_start.emit()
 
     def on_capture_preview(self, vks: list[int]) -> None:
         if self._capturing:
             txt = format_vks(vks)
-            self.inline_hotkey.set_capturing(True, preview=txt)
-            self.settings_hotkey.set_capturing(True, preview=txt)
+            if self._capture_target == "tts":
+                self.settings_tts_hotkey.set_capturing(True, preview=txt)
+            else:
+                self.inline_hotkey.set_capturing(True, preview=txt)
+                self.settings_hotkey.set_capturing(True, preview=txt)
 
     def on_capture_done(self, vks: list[int]) -> None:
+        target = self._capture_target
         self._stop_capture_ui()
         if vks:
-            self._config.ptt_vks = vks
-            self._config.ptt_label = format_vks(vks)
+            if target == "tts":
+                self._config.tts_vks = vks
+                self._config.tts_label = format_vks(vks)
+            else:
+                self._config.ptt_vks = vks
+                self._config.ptt_label = format_vks(vks)
             self._config.save()
             self._refresh_hotkey_ui()
             self.config_changed.emit()
@@ -1902,6 +2065,9 @@ class OrateDashboard(QMainWindow):
         self.btn_change_hk.setText("Change")
         self.inline_hotkey.set_capturing(False)
         self.settings_hotkey.set_capturing(False)
+        if hasattr(self, "btn_change_tts_hk"):
+            self.btn_change_tts_hk.setText("Change")
+            self.settings_tts_hotkey.set_capturing(False)
 
     def _populate_mics(self) -> None:
         self.cmb_mic.blockSignals(True)
@@ -1925,6 +2091,8 @@ class OrateDashboard(QMainWindow):
 
     def _save_from_ui(self) -> None:
         self._config.whisper_language = self.cmb_whisper_lang.currentData() or "auto"
+        self._config.tts_voice = self.cmb_tts_voice.currentData() or "af_heart"
+        self._config.tts_speed = float(self.cmb_tts_speed.currentData() or 1.0)
         self._config.mic_device_name = self.cmb_mic.currentData() or ""
         self._config.hide_pill_when_idle = self.chk_hide_idle.isChecked()
         self._config.mute_system_audio = self.chk_mute.isChecked()

@@ -103,6 +103,8 @@ user32.EmptyClipboard.argtypes = []
 user32.EmptyClipboard.restype = wt.BOOL
 user32.GetClipboardData.argtypes = [wt.UINT]
 user32.GetClipboardData.restype = wt.HANDLE
+user32.GetClipboardSequenceNumber.argtypes = []
+user32.GetClipboardSequenceNumber.restype = wt.DWORD
 user32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
 user32.SetClipboardData.restype = wt.HANDLE
 user32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
@@ -273,3 +275,55 @@ def paste_text(
         threading.Thread(target=_restore, daemon=True).start()
 
     return sent == 4
+
+
+def capture_selected_text(restore_clipboard: bool = True) -> str:
+    """Capture currently highlighted text from any active Windows app without clobbering the clipboard.
+
+    Uses staggered hardware-scan Ctrl+C and checks GetClipboardSequenceNumber() so unselected
+    stale clipboard contents are never accidentally read aloud.
+    """
+    VK_C = 0x43
+    previous_text: Optional[str] = get_clipboard_text() if restore_clipboard else None
+    seq_before = int(user32.GetClipboardSequenceNumber())
+
+    # Wait briefly for Read-Aloud hotkey modifiers (e.g. Alt + Win) to release before sending Ctrl+C
+    _wait_modifiers_released(timeout_s=0.45)
+    time.sleep(0.025)
+
+    sent = 0
+    sent += _send_one_key(VK_CONTROL, key_up=False)
+    time.sleep(0.020)
+    sent += _send_one_key(VK_C, key_up=False)
+    time.sleep(0.020)
+    sent += _send_one_key(VK_C, key_up=True)
+    time.sleep(0.020)
+    sent += _send_one_key(VK_CONTROL, key_up=True)
+
+    if sent < 4:
+        log.warning("capture_selected_text SendInput incomplete (%d/4)", sent)
+
+    # Poll briefly (up to 240ms) for the active app to write the selection to the clipboard
+    deadline = time.monotonic() + 0.24
+    changed = False
+    while time.monotonic() < deadline:
+        if int(user32.GetClipboardSequenceNumber()) != seq_before:
+            changed = True
+            break
+        time.sleep(0.012)
+
+    if not changed:
+        return ""
+
+    selected = (get_clipboard_text() or "").strip()
+
+    if restore_clipboard and previous_text is not None and previous_text != selected:
+        def _restore() -> None:
+            time.sleep(0.10)
+            if (get_clipboard_text() or "").strip() == selected:
+                set_clipboard_text(previous_text)
+
+        threading.Thread(target=_restore, daemon=True, name="RestoreClipboardAfterCopy").start()
+
+    log.info("Captured %d highlighted chars for Read-Aloud", len(selected))
+    return selected

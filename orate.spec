@@ -11,6 +11,10 @@ hiddenimports = [
     "pycaw.pycaw",
     "scipy.signal",
     "onnx_asr",
+    "kokoro_onnx",
+    "espeakng_loader",
+    "phonemizer",
+    "dlinfo",
     "faster_whisper",
     "ctranslate2",
     "tokenizers",
@@ -18,7 +22,7 @@ hiddenimports = [
     "hf_xet",
 ]
 
-for pkg in ("onnx_asr", "faster_whisper", "sounddevice"):
+for pkg in ("onnx_asr", "kokoro_onnx", "espeakng_loader", "phonemizer", "faster_whisper", "sounddevice"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

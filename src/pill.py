@@ -61,6 +61,9 @@ class FlowPill(QWidget):
     clicked_cancel = Signal()
     clicked_paste_last = Signal()
     clicked_copy_last = Signal()
+    clicked_tts_pause = Signal()
+    clicked_tts_stop = Signal()
+    clicked_tts_speed = Signal()
     right_clicked = Signal(object)  # global QPoint
 
     CANVAS_W = 420
@@ -95,9 +98,10 @@ class FlowPill(QWidget):
 
         # Hover / button states
         self._hovered_pill = False
-        self._hovered_btn: Optional[str] = None  # "cancel" | "stop" | "dictate" | "paste" | "copy" | None
+        self._hovered_btn: Optional[str] = None  # "cancel" | "stop" | "dictate" | "paste" | "copy" | "tts_pause" | "tts_speed" | "tts_stop"
         self._has_last_transcript = False
         self._last_snippet = ""
+        self._tts_speed_label = "1.0×"
 
         # Smooth animated properties
         self._cur_w = 44.0
@@ -117,6 +121,9 @@ class FlowPill(QWidget):
         self._idle_dictate_rect = QRectF()
         self._idle_paste_rect = QRectF()
         self._idle_copy_rect = QRectF()
+        self._tts_pause_rect = QRectF()
+        self._tts_speed_rect = QRectF()
+        self._tts_stop_rect = QRectF()
 
         self._font_tip = QFont("Plus Jakarta Sans", 9)
         self._font_tip.setWeight(QFont.Weight.Medium)
@@ -221,6 +228,11 @@ class FlowPill(QWidget):
         if self.isVisible():
             self.update()
 
+    def set_tts_speed(self, speed: float) -> None:
+        self._tts_speed_label = f"{speed:.2f}".rstrip("0").rstrip(".") + "×"
+        if self.isVisible():
+            self.update()
+
     def update_levels(self, bars: list[float]) -> None:
         if len(bars) == NUM_BARS:
             self._target_bars = bars
@@ -296,6 +308,9 @@ class FlowPill(QWidget):
         if self._state == "hands_free":
             return 174.0, 36.0, 1.0
 
+        if self._state in ("reading", "paused"):
+            return 206.0, 36.0, 1.0
+
         if self._state == "transcribing":
             return 90.0, 36.0, 1.0
 
@@ -316,14 +331,26 @@ class FlowPill(QWidget):
             pill_y = self.CANVAS_H - self._cur_h - 10.0
         self._pill_rect = QRectF(cx - self._cur_w / 2.0, pill_y, self._cur_w, self._cur_h)
 
+        self._cancel_rect = QRectF()
+        self._stop_rect = QRectF()
+        self._idle_dictate_rect = QRectF()
+        self._idle_paste_rect = QRectF()
+        self._idle_copy_rect = QRectF()
+        self._tts_pause_rect = QRectF()
+        self._tts_speed_rect = QRectF()
+        self._tts_stop_rect = QRectF()
+
         if self._state == "hands_free":
             btn_d = 24.0
             btn_y = pill_y + (self._cur_h - btn_d) / 2.0
             self._cancel_rect = QRectF(self._pill_rect.left() + 6.0, btn_y, btn_d, btn_d)
             self._stop_rect = QRectF(self._pill_rect.right() - 6.0 - btn_d, btn_y, btn_d, btn_d)
-            self._idle_dictate_rect = QRectF()
-            self._idle_paste_rect = QRectF()
-            self._idle_copy_rect = QRectF()
+        elif self._state in ("reading", "paused"):
+            btn_d = 24.0
+            btn_y = pill_y + (self._cur_h - btn_d) / 2.0
+            self._tts_pause_rect = QRectF(self._pill_rect.left() + 6.0, btn_y, btn_d, btn_d)
+            self._tts_stop_rect = QRectF(self._pill_rect.right() - 6.0 - btn_d, btn_y, btn_d, btn_d)
+            self._tts_speed_rect = QRectF(self._tts_stop_rect.left() - 40.0, btn_y + 1.0, 35.0, btn_d - 2.0)
         elif self._state == "idle" and self._has_last_transcript and self._cur_w > 110.0:
             btn_d = 22.0
             btn_y = pill_y + (self._cur_h - btn_d) / 2.0
@@ -335,14 +362,6 @@ class FlowPill(QWidget):
                 max(24.0, self._idle_paste_rect.left() - self._pill_rect.left() - 10.0),
                 self._cur_h - 4.0,
             )
-            self._cancel_rect = QRectF()
-            self._stop_rect = QRectF()
-        else:
-            self._cancel_rect = QRectF()
-            self._stop_rect = QRectF()
-            self._idle_dictate_rect = QRectF()
-            self._idle_paste_rect = QRectF()
-            self._idle_copy_rect = QRectF()
 
     # --- 60 FPS Animation Loop ---
 
@@ -387,7 +406,7 @@ class FlowPill(QWidget):
             self._tooltip_alpha = tip_target
 
         # Smooth waveform bars (fast attack, smooth silky decay)
-        if self._state in ("ptt", "hands_free"):
+        if self._state in ("ptt", "hands_free", "reading"):
             for i in range(NUM_BARS):
                 tgt = self._target_bars[i]
                 idle_ripple = 0.06 + 0.04 * math.sin(self._phase * 4.5 + i * 0.65)
@@ -396,7 +415,7 @@ class FlowPill(QWidget):
                 k = 0.44 if eff_tgt > cur else 0.18
                 self._display_bars[i] = cur + (eff_tgt - cur) * min(1.0, k * (dt * 60.0))
             changed = True
-        elif self._state in ("transcribing", "status"):
+        elif self._state in ("transcribing", "status", "paused"):
             changed = True
 
         self._update_hitboxes()
@@ -422,6 +441,13 @@ class FlowPill(QWidget):
                 self._hovered_btn = "cancel"
             elif self._stop_rect.adjusted(-2, -2, 2, 2).contains(pos):
                 self._hovered_btn = "stop"
+        elif self._state in ("reading", "paused"):
+            if self._tts_pause_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self._hovered_btn = "tts_pause"
+            elif self._tts_speed_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self._hovered_btn = "tts_speed"
+            elif self._tts_stop_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self._hovered_btn = "tts_stop"
         elif self._state == "idle" and self._has_last_transcript and self._cur_w > 110.0:
             if self._idle_paste_rect.adjusted(-2, -2, 2, 2).contains(pos):
                 self._hovered_btn = "paste"
@@ -477,6 +503,15 @@ class FlowPill(QWidget):
         elif self._state == "ptt":
             if self._pill_rect.contains(pos):
                 self.clicked_stop.emit()
+        elif self._state in ("reading", "paused"):
+            if self._tts_pause_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self.clicked_tts_pause.emit()
+            elif self._tts_speed_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self.clicked_tts_speed.emit()
+            elif self._tts_stop_rect.adjusted(-2, -2, 2, 2).contains(pos):
+                self.clicked_tts_stop.emit()
+            elif self._pill_rect.contains(pos):
+                self.clicked_tts_pause.emit()
 
     # --- Custom 60 FPS Vector Rendering ---
 
@@ -523,6 +558,9 @@ class FlowPill(QWidget):
             self._paint_cancel_button(p, self._cancel_rect)
             self._paint_waveform(p, r.center())
             self._paint_stop_button(p, self._stop_rect)
+
+        elif self._state in ("reading", "paused"):
+            self._paint_tts_controls(p, r)
 
         elif self._state == "transcribing":
             self._paint_transcribing_dots(p, r.center())
@@ -684,6 +722,55 @@ class FlowPill(QWidget):
         sq = 7.6
         p.setBrush(QColor(255, 255, 255, 248))
         p.drawRoundedRect(QRectF(c.x() - sq / 2.0, c.y() - sq / 2.0, sq, sq), 2.0, 2.0)
+
+    def _paint_tts_controls(self, p: QPainter, r: QRectF) -> None:
+        """Sleek obsidian Read-Aloud playback bar: Pause/Resume | Live Wave | Speed | Stop."""
+        # 1. Left circular Pause / Resume button
+        pr = self._tts_pause_rect
+        hov_p = self._hovered_btn == "tts_pause"
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 248, 240, 44 if hov_p else 26))
+        p.drawEllipse(pr)
+        pc = pr.center()
+        p.setBrush(QColor(252, 248, 242, 248))
+        if self._state == "paused":
+            tri = QPainterPath()
+            tri.moveTo(pc.x() - 2.6, pc.y() - 4.4)
+            tri.lineTo(pc.x() + 4.4, pc.y())
+            tri.lineTo(pc.x() - 2.6, pc.y() + 4.4)
+            tri.closeSubpath()
+            p.drawPath(tri)
+        else:
+            p.drawRoundedRect(QRectF(pc.x() - 3.6, pc.y() - 4.2, 2.5, 8.4), 1.0, 1.0)
+            p.drawRoundedRect(QRectF(pc.x() + 1.1, pc.y() - 4.2, 2.5, 8.4), 1.0, 1.0)
+
+        # 2. Center live outgoing voice waveform (or calm dots when paused)
+        wave_cx = (pr.right() + self._tts_speed_rect.left()) / 2.0
+        wave_center = QPointF(wave_cx, r.center().y())
+        if self._state == "paused":
+            count = 7
+            gap = 6.8
+            tw = (count - 1) * gap
+            p.setBrush(QColor(246, 240, 234, 130))
+            for i in range(count):
+                p.drawEllipse(QPointF(wave_cx - tw / 2.0 + i * gap, r.center().y()), 1.5, 1.5)
+        else:
+            self._paint_waveform(p, wave_center)
+
+        # 3. Clickable speed pill chip (1.0x / 1.25x / 1.5x...)
+        sr = self._tts_speed_rect
+        hov_s = self._hovered_btn == "tts_speed"
+        p.setBrush(QColor(255, 248, 240, 36 if hov_s else 16))
+        p.setPen(QPen(QColor(255, 248, 240, 62 if hov_s else 28), 0.9))
+        p.drawRoundedRect(sr, sr.height() / 2.0, sr.height() / 2.0)
+        f = QFont("Plus Jakarta Sans", 7.8)
+        f.setWeight(QFont.Weight.DemiBold)
+        p.setFont(f)
+        p.setPen(QColor(252, 248, 242, 242 if hov_s else 205))
+        p.drawText(sr, Qt.AlignmentFlag.AlignCenter, self._tts_speed_label)
+
+        # 4. Far-right circular Stop (X) button
+        self._paint_cancel_button(p, self._tts_stop_rect)
 
     def _paint_transcribing_dots(self, p: QPainter, center: QPointF) -> None:
         # 5 smoothly undulating white dots (Wispr Flow thinking indicator)

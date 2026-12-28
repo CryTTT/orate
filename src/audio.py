@@ -20,10 +20,10 @@ CHANNELS = 1
 BLOCK_SIZE = 512  # 32ms blocks at 16kHz
 NUM_BARS = 11
 
-# Live streaming chunk thresholds (tuned for natural sentence boundaries)
-STREAM_MIN_SPEECH_S = 3.5      # Don't flush tiny fragments; wait for at least 3.5s of audio
-STREAM_PAUSE_FLUSH_S = 0.48    # Natural breath / sentence pause triggers background flush
-STREAM_MAX_CHUNK_S = 14.0      # Safety cap if speaking non-stop with zero pauses
+# Live streaming chunk thresholds (tuned so natural mid-sentence breaths never force false periods!)
+STREAM_MIN_SPEECH_S = 8.5      # Keep normal sentences whole in one pass (~350-450ms on CPU at 20x RT)
+STREAM_PAUSE_FLUSH_S = 1.05    # Only flush on genuine >1.0s thought/sentence pauses, not tiny breaths
+STREAM_MAX_CHUNK_S = 22.0      # Background flush cap for long non-stop monologues
 STREAM_SILENCE_RMS = 0.0085    # Threshold distinguishing speech vs breath pause
 STREAM_TRAIL_KEEP_BLOCKS = 4   # Keep ~128ms leading cushion for next chunk
 

@@ -548,7 +548,7 @@ class LiquidCompanionStage(QWidget):
         self._now = now
 
         # 1. Audio energy
-        is_listening = self._state in ("ptt", "hands_free") or self._ambient_ear
+        is_listening = self._state in ("ptt", "hands_free", "reading") or self._ambient_ear
         acc = 0.0
         for i in range(len(self._bars)):
             tgt = self._target_bars[i] if is_listening else 0.0
